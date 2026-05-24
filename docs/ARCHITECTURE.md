@@ -7,7 +7,7 @@
 | Implementation | Role |
 |---|---|
 | `DuckDbSource` | Local DuckDB; scans projected columns as Arrow batches |
-| `CachedOmopSource` | Reads partitioned Parquet cache shards; tracks optional Vortex sidecars |
+| `CachedOmopSource` | Reads partitioned Parquet cache shards |
 
 When no `--cache-dir` is provided, conversion streams directly from DuckDB (single-cursor path). When `--cache-dir` is set, cached conversion is the default.
 
@@ -43,6 +43,6 @@ Step 5 exists because MEDS requires each subject to appear in exactly one output
 
 ## Output
 
-Final MEDS storage is always Parquet (`data/**/*.parquet`). Vortex is an upstream OMOP cache format only.
+Final MEDS storage and the OMOP cache are Parquet (`data/**/*.parquet` and cache shards).
 
 See [SCOPE.md](SCOPE.md) for deferred features.

@@ -4,3 +4,5 @@
 *.duckdb.wal
 *.duckdb.tmp
 .omop2meds_work
+temp/
+

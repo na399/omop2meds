@@ -9,9 +9,6 @@ rust-version.workspace = true
 name = "omop2meds"
 path = "src/main.rs"
 
-[features]
-default = []
-vortex-cache = ["omop2meds-cache/vortex-cache"]
 
 [dependencies]
 anyhow.workspace = true

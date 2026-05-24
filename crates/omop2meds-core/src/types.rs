@@ -84,7 +84,12 @@ pub struct MedsEvent {
 }
 
 impl MedsEvent {
-    pub fn new(subject_id: i64, time_us: Option<i64>, code: impl Into<String>, event_rank: i16) -> Self {
+    pub fn new(
+        subject_id: i64,
+        time_us: Option<i64>,
+        code: impl Into<String>,
+        event_rank: i16,
+    ) -> Self {
         Self {
             subject_id,
             time_us,
@@ -125,24 +130,4 @@ pub trait EventSink {
 pub struct Paths {
     pub output: PathBuf,
     pub work_dir: PathBuf,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CacheFormat {
-    Parquet,
-    Vortex,
-}
-
-impl Default for CacheFormat {
-    fn default() -> Self { Self::Vortex }
-}
-
-impl CacheFormat {
-    pub fn extension(self) -> &'static str {
-        match self {
-            CacheFormat::Parquet => "parquet",
-            CacheFormat::Vortex => "vortex",
-        }
-    }
 }

@@ -1637,6 +1637,7 @@ dependencies = [
  "omop2meds-concepts",
  "omop2meds-core",
  "parquet",
+ "rayon",
  "serde",
  "serde_json",
  "tracing",

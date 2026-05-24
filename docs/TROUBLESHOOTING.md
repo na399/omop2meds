@@ -6,7 +6,6 @@
 |---|---|---|
 | `MissingRequiredTable` / inspect shows `missing REQUIRED` | Wrong `--event-schema` / `--vocab-schema` | Run `inspect-duckdb`; SynPUF often uses `main` for both |
 | Cache reused but output looks wrong | Stale cache manifest | Set `rebuild = true` or delete the cache dir; manifest checks DuckDB fingerprint |
-| `vortex_files=0` in inspect-cache | `vx` not installed | `cargo install vortex-tui --locked` or use `--format parquet` |
 | Temporal split warnings in logs | Cutoffs outside visit date span | Adjust `--temporal-tuning-start` / `--temporal-held-out-start` |
 | `validate` exits 1 with split mismatch | Metadata/data drift | Re-run conversion; strict mode cross-checks `subject_splits.parquet` |
 | Concept index rebuild warning | Vocab row count changed | Expected after re-ETL; index auto-rebuilds on fingerprint mismatch |
@@ -40,7 +39,7 @@ Cutoffs must fall within the cohort's visit date range. Example mappings:
 ```bash
 omop2meds inspect-duckdb --duckdb /path/to/synpuf.duckdb --event-schema main
 omop2meds cache-duckdb --duckdb /path/to/synpuf.duckdb --event-schema main \
-  --cache-dir output/synpuf_omop_cache --format vortex --partitions 512 --overwrite
+  --cache-dir output/synpuf_omop_cache --partitions 512 --overwrite
 omop2meds convert-duckdb --config examples/config.synpuf.toml
 omop2meds validate --meds output/MEDS_synpuf --strict
 ```

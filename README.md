@@ -10,18 +10,25 @@ Converts a local DuckDB OMOP database into a MEDS Parquet dataset with metadata,
 cargo build -p omop2meds --release
 
 # Preflight
-omop2meds inspect-duckdb --duckdb /data/omop.duckdb --event-schema cdm --vocab-schema vocab
+omop2meds inspect-duckdb --duckdb data/omop.duckdb --event-schema cdm --vocab-schema vocab
+
+# Encrypted DuckDB files
+omop2meds inspect-duckdb \
+  --duckdb data/encrypted.duckdb \
+  --duckdb-encryption-key-env OMOP2MEDS_DUCKDB_ENCRYPTION_KEY \
+  --duckdb-attach-alias encrypted \
+  --event-schema cdm \
+  --vocab-schema vocab
 
 # Convert (cached path — recommended for large databases)
 omop2meds convert-duckdb \
-  --duckdb /data/omop.duckdb \
+  --duckdb data/omop.duckdb \
   --event-schema cdm \
   --vocab-schema vocab \
   --dataset-name my_cohort \
   --dataset-version 1.0 \
-  --out /data/MEDS_cohort \
-  --cache-dir /data/omop_cache \
-  --cache-format vortex \
+  --out output/MEDS_cohort \
+  --cache-dir output/omop_cache \
   --cache-partitions 512 \
   --reuse-concept-index \
   --split-strategy temporal-last-visit \
@@ -30,7 +37,7 @@ omop2meds convert-duckdb \
   --threads 32 \
   --overwrite
 
-omop2meds validate --meds /data/MEDS_cohort --strict
+omop2meds validate --meds output/MEDS_cohort --strict
 ```
 
 For a two-step workflow (build cache, then convert), see [docs/CACHE.md](docs/CACHE.md).
@@ -61,8 +68,7 @@ MEDS version defaults to **0.3.3**. Compression defaults to **zstd**.
 | `convert-duckdb` | OMOP DuckDB → MEDS |
 | `cache-duckdb` | Materialize OMOP tables to local cache only |
 | `inspect-duckdb` | List required tables and row counts |
-| `inspect-cache` | Inspect cached tables and sidecar counts |
-| `benchmark-vortex` | Build Vortex cache and time a single-table Parquet read |
+| `inspect-cache` | Inspect cached Parquet tables |
 | `validate` | Validate MEDS output (`--strict` exits non-zero on failure) |
 
 ## Documentation
@@ -71,10 +77,10 @@ MEDS version defaults to **0.3.3**. Compression defaults to **zstd**.
 |---|---|
 | [docs/README.md](docs/README.md) | Documentation index |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Pipeline design and data flow |
-| [docs/CACHE.md](docs/CACHE.md) | Cache build, Vortex sidecars, reuse |
+| [docs/CACHE.md](docs/CACHE.md) | Cache build and reuse |
 | [docs/SCOPE.md](docs/SCOPE.md) | Supported and excluded features |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local dev and smoke tests |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Common errors and fixes |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | DuckDB vs cache benchmark script |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | CI checks and config precedence |
-| [COMPATIBILITY.md](COMPATIBILITY.md) | Dependency pins and `vx` CLI |
+| [COMPATIBILITY.md](COMPATIBILITY.md) | Dependency pins and compatibility notes |

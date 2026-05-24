@@ -2,11 +2,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use omop2meds_core::{EventSink, MedsEvent, ParquetWriteSettings, SplitName, SubjectSplits};
+use rayon::prelude::*;
 use tracing::{debug, info};
 
 use crate::{read_events_parquet, write_events_parquet};
 
-const SPILL_CHUNK: usize = 8_192;
+const SPILL_CHUNK: usize = 65_536;
 
 pub struct BucketWriter {
     bucket_dir: PathBuf,
@@ -17,7 +18,11 @@ pub struct BucketWriter {
 }
 
 impl BucketWriter {
-    pub fn new(work_dir: impl AsRef<Path>, num_buckets: usize, parquet: ParquetWriteSettings) -> anyhow::Result<Self> {
+    pub fn new(
+        work_dir: impl AsRef<Path>,
+        num_buckets: usize,
+        parquet: ParquetWriteSettings,
+    ) -> anyhow::Result<Self> {
         let bucket_dir = work_dir.as_ref().join("buckets");
         fs::create_dir_all(&bucket_dir)?;
         Ok(Self {
@@ -29,9 +34,13 @@ impl BucketWriter {
         })
     }
 
-    pub fn num_buckets(&self) -> usize { self.buffers.len() }
+    pub fn num_buckets(&self) -> usize {
+        self.buffers.len()
+    }
 
-    pub fn bucket_dir(&self) -> &Path { &self.bucket_dir }
+    pub fn bucket_dir(&self) -> &Path {
+        &self.bucket_dir
+    }
 
     pub fn flush(&mut self) -> anyhow::Result<()> {
         for idx in 0..self.buffers.len() {
@@ -40,13 +49,25 @@ impl BucketWriter {
         Ok(())
     }
 
-    pub fn finalize_to_meds(mut self, output_dir: impl AsRef<Path>, splits: &SubjectSplits) -> anyhow::Result<Vec<PathBuf>> {
+    pub fn finalize_to_meds(
+        mut self,
+        output_dir: impl AsRef<Path>,
+        splits: &SubjectSplits,
+    ) -> anyhow::Result<Vec<PathBuf>> {
         self.flush()?;
-        finalize_bucket_dir(&self.bucket_dir, self.num_buckets(), output_dir, splits, &self.parquet)
+        finalize_bucket_dir(
+            &self.bucket_dir,
+            self.num_buckets(),
+            output_dir,
+            splits,
+            &self.parquet,
+        )
     }
 
     fn flush_bucket(&mut self, idx: usize) -> anyhow::Result<()> {
-        if self.buffers[idx].is_empty() { return Ok(()); }
+        if self.buffers[idx].is_empty() {
+            return Ok(());
+        }
         let path = spill_part_path(&self.bucket_dir, idx, self.part_counts[idx]);
         write_events_parquet(&self.buffers[idx], &path, &self.parquet)?;
         self.part_counts[idx] += 1;
@@ -68,24 +89,24 @@ pub fn finalize_bucket_dirs_to_meds(
         fs::create_dir_all(output_dir.join("data").join(split.data_dir()))?;
     }
 
-    let mut written = Vec::new();
-    for bucket_idx in 0..num_buckets {
-        let mut events: Vec<MedsEvent> = Vec::new();
-        for dir in bucket_dirs {
-            events.extend(read_bucket_spill(dir, bucket_idx)?);
-        }
-        if events.is_empty() { continue; }
-        events.sort_by(MedsEvent::meds_cmp);
-        for split in [SplitName::Train, SplitName::Tuning, SplitName::HeldOut] {
-            let subset: Vec<MedsEvent> = events.iter().filter(|e| splits.get(e.subject_id) == split).cloned().collect();
-            if subset.is_empty() { continue; }
-            let out_path = output_dir.join("data").join(split.data_dir()).join(format!("part-{bucket_idx:05}.parquet"));
-            write_events_parquet(&subset, &out_path, parquet)?;
-            written.push(out_path);
-        }
-        debug!(bucket_idx, events = events.len(), "merged and wrote bucket");
-    }
-    info!(files = written.len(), bucket_dirs = bucket_dirs.len(), "finished writing merged MEDS data shards");
+    let written = (0..num_buckets)
+        .into_par_iter()
+        .map(|bucket_idx| {
+            let mut events: Vec<MedsEvent> = Vec::new();
+            for dir in bucket_dirs {
+                events.extend(read_bucket_spill(dir, bucket_idx)?);
+            }
+            write_sorted_bucket_events(events, bucket_idx, output_dir, splits, parquet, true)
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    info!(
+        files = written.len(),
+        bucket_dirs = bucket_dirs.len(),
+        "finished writing merged MEDS data shards"
+    );
     Ok(written)
 }
 
@@ -101,21 +122,71 @@ fn finalize_bucket_dir(
         fs::create_dir_all(output_dir.join("data").join(split.data_dir()))?;
     }
 
-    let mut written = Vec::new();
-    for bucket_idx in 0..num_buckets {
-        let mut events = read_bucket_spill(bucket_dir, bucket_idx)?;
-        if events.is_empty() { continue; }
-        events.sort_by(MedsEvent::meds_cmp);
-        for split in [SplitName::Train, SplitName::Tuning, SplitName::HeldOut] {
-            let subset: Vec<MedsEvent> = events.iter().filter(|e| splits.get(e.subject_id) == split).cloned().collect();
-            if subset.is_empty() { continue; }
-            let out_path = output_dir.join("data").join(split.data_dir()).join(format!("part-{bucket_idx:05}.parquet"));
-            write_events_parquet(&subset, &out_path, parquet)?;
-            written.push(out_path);
-        }
-        debug!(bucket_idx, events = events.len(), "wrote bucket");
-    }
+    let written = (0..num_buckets)
+        .into_par_iter()
+        .map(|bucket_idx| {
+            let events = read_bucket_spill(bucket_dir, bucket_idx)?;
+            write_sorted_bucket_events(events, bucket_idx, output_dir, splits, parquet, false)
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     info!(files = written.len(), "finished writing MEDS data shards");
+    Ok(written)
+}
+
+fn write_sorted_bucket_events(
+    mut events: Vec<MedsEvent>,
+    bucket_idx: usize,
+    output_dir: &Path,
+    splits: &SubjectSplits,
+    parquet: &ParquetWriteSettings,
+    merged: bool,
+) -> anyhow::Result<Vec<PathBuf>> {
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+    events.sort_by(MedsEvent::meds_cmp);
+    let event_count = events.len();
+    let mut train = Vec::new();
+    let mut tuning = Vec::new();
+    let mut held_out = Vec::new();
+    let mut current_subject = None;
+    let mut current_split = SplitName::Train;
+    for event in events {
+        if current_subject != Some(event.subject_id) {
+            current_subject = Some(event.subject_id);
+            current_split = splits.get(event.subject_id);
+        }
+        match current_split {
+            SplitName::Train => train.push(event),
+            SplitName::Tuning => tuning.push(event),
+            SplitName::HeldOut => held_out.push(event),
+        }
+    }
+
+    let mut written = Vec::new();
+    for (split, subset) in [
+        (SplitName::Train, train),
+        (SplitName::Tuning, tuning),
+        (SplitName::HeldOut, held_out),
+    ] {
+        if subset.is_empty() {
+            continue;
+        }
+        let out_path = output_dir
+            .join("data")
+            .join(split.data_dir())
+            .join(format!("part-{bucket_idx:05}.parquet"));
+        write_events_parquet(&subset, &out_path, parquet)?;
+        written.push(out_path);
+    }
+    if merged {
+        debug!(bucket_idx, events = event_count, "merged and wrote bucket");
+    } else {
+        debug!(bucket_idx, events = event_count, "wrote bucket");
+    }
     Ok(written)
 }
 
@@ -149,7 +220,9 @@ fn read_bucket_spill(bucket_dir: &Path, bucket_idx: usize) -> anyhow::Result<Vec
     let mut part_idx = 0usize;
     loop {
         let path = spill_part_path(bucket_dir, bucket_idx, part_idx);
-        if !path.exists() { break; }
+        if !path.exists() {
+            break;
+        }
         events.extend(read_events_parquet(&path)?);
         part_idx += 1;
     }

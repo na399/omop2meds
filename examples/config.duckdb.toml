@@ -5,9 +5,12 @@ omop_version = "5.4"
 meds_version = "0.3.3"
 
 [source]
-duckdb_path = "/tmp/minimal_omop.duckdb"
+duckdb_path = "temp/minimal_omop.duckdb"
 event_schema = "cdm"
 vocab_schema = "vocab"
+# Prefer the CLI --duckdb-encryption-key-env flag for encrypted sources.
+# duckdb_encryption_key = "replace-with-local-key"
+# duckdb_attach_alias = "encrypted"
 
 [conversion]
 concept_mode = "mapped-with-source-fallback"
@@ -25,15 +28,13 @@ held_out_ratio = 0.2
 seed = 20260523
 
 [cache]
-dir = "/tmp/minimal_omop_cache"
+dir = "temp/minimal_omop_cache"
 rebuild = true
-format = "vortex"
 partitions = 128
 reuse_concept_index = true
-require_vortex_sidecars = false
 
 [output]
-path = "/tmp/minimal_meds"
+path = "temp/minimal_meds"
 overwrite = true
 compression = "zstd"
 row_group_size = 131072

@@ -14,5 +14,6 @@ chrono.workspace = true
 arrow.workspace = true
 parquet.workspace = true
 walkdir.workspace = true
+rayon.workspace = true
 omop2meds-core = { path = "../omop2meds-core" }
 omop2meds-concepts = { path = "../omop2meds-concepts" }

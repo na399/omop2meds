@@ -38,7 +38,13 @@ pub struct ConversionReport {
 }
 
 impl ConversionReport {
-    pub fn new(dataset_name: String, dataset_version: String, omop_version: String, event_schema: String, vocab_schema: String) -> Self {
+    pub fn new(
+        dataset_name: String,
+        dataset_version: String,
+        omop_version: String,
+        event_schema: String,
+        vocab_schema: String,
+    ) -> Self {
         Self {
             dataset_name,
             dataset_version,
@@ -76,5 +82,7 @@ impl ConversionReport {
         self.messages.extend(other.messages);
     }
 
-    pub fn finish(&mut self) { self.finished_at = Some(Utc::now()); }
+    pub fn finish(&mut self) {
+        self.finished_at = Some(Utc::now());
+    }
 }
