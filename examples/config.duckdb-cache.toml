@@ -1,0 +1,37 @@
+[project]
+dataset_name = "siriraj_omop"
+dataset_version = "2026-05"
+omop_version = "5.4"
+meds_version = "0.3.3"
+
+[source]
+duckdb_path = "/data/omop.duckdb"
+event_schema = "cdm"
+vocab_schema = "vocab"
+
+[conversion]
+concept_mode = "mapped-with-source-fallback"
+num_buckets = 512
+threads = 32
+include_notes = false
+include_era_tables = false
+
+[split]
+strategy = "temporal-last-visit"
+temporal_tuning_start = "2024-01-01"
+temporal_held_out_start = "2025-01-01"
+missing_last_visit_policy = "train"
+
+[cache]
+dir = "/data/omop2meds_cache"
+rebuild = true
+format = "vortex"
+partitions = 512
+reuse_concept_index = true
+require_vortex_sidecars = false
+
+[output]
+path = "/data/MEDS_cohort"
+overwrite = true
+compression = "zstd"
+row_group_size = 131072

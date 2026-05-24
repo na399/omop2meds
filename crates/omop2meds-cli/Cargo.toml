@@ -1,0 +1,31 @@
+[package]
+name = "omop2meds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "omop2meds"
+path = "src/main.rs"
+
+[features]
+default = []
+vortex-cache = ["omop2meds-cache/vortex-cache"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+num_cpus.workspace = true
+omop2meds-core = { path = "../omop2meds-core" }
+omop2meds-source-duckdb = { path = "../omop2meds-source-duckdb" }
+omop2meds-cache = { path = "../omop2meds-cache" }
+omop2meds-concepts = { path = "../omop2meds-concepts" }
+omop2meds-eventize = { path = "../omop2meds-eventize" }
+omop2meds-meds = { path = "../omop2meds-meds" }
+omop2meds-validate = { path = "../omop2meds-validate" }

@@ -1,0 +1,39 @@
+[project]
+dataset_name = "minimal_omop"
+dataset_version = "demo"
+omop_version = "5.4"
+meds_version = "0.3.3"
+
+[source]
+duckdb_path = "/tmp/minimal_omop.duckdb"
+event_schema = "cdm"
+vocab_schema = "vocab"
+
+[conversion]
+concept_mode = "mapped-with-source-fallback"
+num_buckets = 64
+threads = 8
+include_notes = false
+include_era_tables = false
+emit_end_events = true
+
+[split]
+strategy = "random"
+train_ratio = 0.7
+tuning_ratio = 0.1
+held_out_ratio = 0.2
+seed = 20260523
+
+[cache]
+dir = "/tmp/minimal_omop_cache"
+rebuild = true
+format = "vortex"
+partitions = 128
+reuse_concept_index = true
+require_vortex_sidecars = false
+
+[output]
+path = "/tmp/minimal_meds"
+overwrite = true
+compression = "zstd"
+row_group_size = 131072

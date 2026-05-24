@@ -1,0 +1,18 @@
+[package]
+name = "omop2meds-meds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+arrow.workspace = true
+parquet.workspace = true
+walkdir.workspace = true
+omop2meds-core = { path = "../omop2meds-core" }
+omop2meds-concepts = { path = "../omop2meds-concepts" }

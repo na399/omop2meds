@@ -1,0 +1,24 @@
+[package]
+name = "omop2meds-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Placeholder feature kept for CLI compatibility. v1 materializes Vortex sidecars
+# through the external `vx convert` command and replays Parquet shadows for stable Arrow reads.
+vortex-cache = []
+
+[dependencies]
+omop2meds-core = { path = "../omop2meds-core" }
+omop2meds-source-duckdb = { path = "../omop2meds-source-duckdb" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+rayon.workspace = true
+arrow.workspace = true
+parquet.workspace = true
+walkdir.workspace = true

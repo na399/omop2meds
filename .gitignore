@@ -1,0 +1,6 @@
+/target
+/output/
+.DS_Store
+*.duckdb.wal
+*.duckdb.tmp
+.omop2meds_work

@@ -1,0 +1,19 @@
+[package]
+name = "omop2meds-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+chrono.workspace = true
+ahash.workspace = true
+sha2.workspace = true
+hex.workspace = true
+num_cpus.workspace = true
+arrow.workspace = true

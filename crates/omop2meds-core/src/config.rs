@@ -1,0 +1,210 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use crate::{CacheFormat, ConceptMode, MissingLastVisitPolicy, Omop2MedsError, SplitStrategy};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectConfig {
+    pub dataset_name: String,
+    pub dataset_version: String,
+    #[serde(default = "default_omop_version")]
+    pub omop_version: String,
+    #[serde(default = "default_meds_version")]
+    pub meds_version: String,
+}
+
+fn default_omop_version() -> String { "5.4".to_string() }
+fn default_meds_version() -> String { "0.3.3".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceConfig {
+    pub duckdb_path: PathBuf,
+    #[serde(default = "default_schema")]
+    pub event_schema: String,
+    #[serde(default = "default_schema")]
+    pub vocab_schema: String,
+}
+
+fn default_schema() -> String { "main".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversionConfig {
+    #[serde(default)]
+    pub concept_mode: ConceptMode,
+    #[serde(default)]
+    pub include_notes: bool,
+    #[serde(default)]
+    pub include_era_tables: bool,
+    #[serde(default = "default_emit_end_events")]
+    pub emit_end_events: bool,
+    #[serde(default = "default_num_buckets")]
+    pub num_buckets: usize,
+    #[serde(default = "default_batch_size")]
+    pub batch_size: usize,
+    #[serde(default = "default_threads")]
+    pub threads: usize,
+    #[serde(default = "default_true")]
+    pub strict: bool,
+    #[serde(default = "default_true")]
+    pub allow_missing_optional_tables: bool,
+    #[serde(default)]
+    pub allow_source_value_fallback: bool,
+    #[serde(default)]
+    pub allow_missing_concepts: bool,
+}
+
+fn default_emit_end_events() -> bool { true }
+fn default_num_buckets() -> usize { 512 }
+fn default_batch_size() -> usize { 65_536 }
+fn default_threads() -> usize { num_cpus::get().max(1) }
+fn default_true() -> bool { true }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitConfig {
+    #[serde(default)]
+    pub strategy: SplitStrategy,
+    #[serde(default = "default_train_ratio")]
+    pub train_ratio: f64,
+    #[serde(default = "default_tuning_ratio")]
+    pub tuning_ratio: f64,
+    #[serde(default = "default_heldout_ratio")]
+    pub held_out_ratio: f64,
+    #[serde(default = "default_seed")]
+    pub seed: u64,
+    pub temporal_tuning_start: Option<NaiveDate>,
+    pub temporal_held_out_start: Option<NaiveDate>,
+    #[serde(default)]
+    pub missing_last_visit_policy: MissingLastVisitPolicy,
+}
+
+fn default_train_ratio() -> f64 { 0.70 }
+fn default_tuning_ratio() -> f64 { 0.10 }
+fn default_heldout_ratio() -> f64 { 0.20 }
+fn default_seed() -> u64 { 20260523 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputConfig {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default = "default_compression")]
+    pub compression: String,
+    #[serde(default = "default_row_group_size")]
+    pub row_group_size: usize,
+}
+
+fn default_compression() -> String { "zstd".to_string() }
+fn default_row_group_size() -> usize { 131_072 }
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheConfig {
+    /// Cache directory. When set, `convert-duckdb` materializes/uses the cache by default.
+    #[serde(default)]
+    pub dir: Option<PathBuf>,
+    #[serde(default)]
+    pub format: CacheFormat,
+    /// Rebuild the cache before conversion.
+    #[serde(default)]
+    pub rebuild: bool,
+    /// Number of hash partitions for event tables that contain `person_id`.
+    #[serde(default = "default_cache_partitions")]
+    pub partitions: usize,
+    /// Persist/reuse the derived Rust concept resolver under cache/indexes.
+    #[serde(default)]
+    pub reuse_concept_index: bool,
+    /// For `format = vortex`, fail if `vx convert` cannot produce sidecars.
+    #[serde(default)]
+    pub require_vortex_sidecars: bool,
+}
+
+fn default_cache_partitions() -> usize { 128 }
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            format: CacheFormat::default(),
+            rebuild: false,
+            partitions: default_cache_partitions(),
+            reuse_concept_index: false,
+            require_vortex_sidecars: false,
+        }
+    }
+}
+
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConvertConfig {
+    pub project: ProjectConfig,
+    pub source: SourceConfig,
+    #[serde(default)]
+    pub conversion: ConversionConfig,
+    #[serde(default)]
+    pub split: SplitConfig,
+    #[serde(default)]
+    pub cache: CacheConfig,
+    pub output: OutputConfig,
+}
+
+impl Default for ConversionConfig {
+    fn default() -> Self {
+        Self {
+            concept_mode: ConceptMode::default(),
+            include_notes: false,
+            include_era_tables: false,
+            emit_end_events: true,
+            num_buckets: default_num_buckets(),
+            batch_size: default_batch_size(),
+            threads: default_threads(),
+            strict: true,
+            allow_missing_optional_tables: true,
+            allow_source_value_fallback: false,
+            allow_missing_concepts: false,
+        }
+    }
+}
+
+impl Default for SplitConfig {
+    fn default() -> Self {
+        Self {
+            strategy: SplitStrategy::Random,
+            train_ratio: default_train_ratio(),
+            tuning_ratio: default_tuning_ratio(),
+            held_out_ratio: default_heldout_ratio(),
+            seed: default_seed(),
+            temporal_tuning_start: None,
+            temporal_held_out_start: None,
+            missing_last_visit_policy: MissingLastVisitPolicy::Train,
+        }
+    }
+}
+
+impl ConvertConfig {
+    pub fn from_toml(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let text = fs::read_to_string(path.as_ref())?;
+        let cfg: Self = toml::from_str(&text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let sum = self.split.train_ratio + self.split.tuning_ratio + self.split.held_out_ratio;
+        if self.split.train_ratio < 0.0 || self.split.tuning_ratio < 0.0 || self.split.held_out_ratio < 0.0 || sum <= 0.0 || sum > 1.0000001 {
+            return Err(Omop2MedsError::InvalidSplitRatios.into());
+        }
+        if self.cache.dir.is_some() && self.cache.partitions == 0 {
+            return Err(anyhow::anyhow!("cache.partitions must be > 0"));
+        }
+        if matches!(self.split.strategy, SplitStrategy::TemporalLastVisit) {
+            let tuning = self.split.temporal_tuning_start.ok_or_else(|| anyhow::anyhow!("temporal_tuning_start is required for temporal split"))?;
+            let held = self.split.temporal_held_out_start.ok_or_else(|| anyhow::anyhow!("temporal_held_out_start is required for temporal split"))?;
+            if tuning >= held { return Err(Omop2MedsError::InvalidTemporalSplitBoundaries.into()); }
+        }
+        Ok(())
+    }
+}

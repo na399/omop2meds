@@ -1,0 +1,13 @@
+[package]
+name = "omop2meds-concepts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+omop2meds-core = { path = "../omop2meds-core" }
+anyhow.workspace = true
+ahash.workspace = true
+tracing.workspace = true
+serde.workspace = true
+bincode.workspace = true
