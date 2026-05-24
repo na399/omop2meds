@@ -43,6 +43,17 @@ pub struct ConceptResolver {
     pub parent_codes_by_id: AHashMap<i64, Vec<i64>>,
 }
 
+const CONCEPT_INDEX_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ConceptIndexEnvelope {
+    version: u32,
+    vocab_schema: String,
+    concept_rows: u64,
+    relationship_rows: u64,
+    resolver: ConceptResolver,
+}
+
 impl ConceptResolver {
     pub fn from_source(source: &dyn OmopBatchSource) -> anyhow::Result<Self> {
         let mut resolver = ConceptResolver::default();
@@ -53,13 +64,56 @@ impl ConceptResolver {
     }
 
     pub fn save_index(&self, path: impl AsRef<Path>) -> anyhow::Result<()> {
+        self.save_index_with_metadata(path, "main", self.concept_by_id.len() as u64, self.maps_to.len() as u64)
+    }
+
+    pub fn save_index_with_metadata(
+        &self,
+        path: impl AsRef<Path>,
+        vocab_schema: &str,
+        concept_rows: u64,
+        relationship_rows: u64,
+    ) -> anyhow::Result<()> {
         if let Some(parent) = path.as_ref().parent() { fs::create_dir_all(parent)?; }
-        fs::write(path, bincode::serialize(self)?)?;
+        let envelope = ConceptIndexEnvelope {
+            version: CONCEPT_INDEX_VERSION,
+            vocab_schema: vocab_schema.to_string(),
+            concept_rows,
+            relationship_rows: relationship_rows,
+            resolver: self.clone(),
+        };
+        fs::write(path, bincode::serialize(&envelope)?)?;
         Ok(())
     }
 
     pub fn load_index(path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        Ok(bincode::deserialize(&fs::read(path)?)?)
+        Self::load_index_with_metadata(path, "main", 0, 0).map(|(resolver, _)| resolver)
+    }
+
+    pub fn load_index_with_metadata(
+        path: impl AsRef<Path>,
+        vocab_schema: &str,
+        concept_rows: u64,
+        relationship_rows: u64,
+    ) -> anyhow::Result<(Self, bool)> {
+        let bytes = fs::read(path.as_ref())?;
+        if let Ok(envelope) = bincode::deserialize::<ConceptIndexEnvelope>(&bytes) {
+            if envelope.version != CONCEPT_INDEX_VERSION {
+                anyhow::bail!("concept index version mismatch");
+            }
+            if envelope.vocab_schema != vocab_schema {
+                anyhow::bail!("concept index vocab_schema mismatch");
+            }
+            if concept_rows > 0 && envelope.concept_rows != concept_rows {
+                anyhow::bail!("concept index concept row count mismatch");
+            }
+            if relationship_rows > 0 && envelope.relationship_rows != relationship_rows {
+                anyhow::bail!("concept index relationship row count mismatch");
+            }
+            return Ok((envelope.resolver, true));
+        }
+        // Legacy bincode index without envelope.
+        Ok((bincode::deserialize(&bytes)?, false))
     }
 
     fn load_concepts(&mut self, source: &dyn OmopBatchSource) -> anyhow::Result<()> {

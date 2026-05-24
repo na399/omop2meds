@@ -5,6 +5,7 @@ omop_version = "5.4"
 meds_version = "0.3.3"
 
 [source]
+# Set OMOP2MEDS_SYNPUF_DUCKDB or edit this path before running.
 duckdb_path = "/Users/na399/GitHub/synpuf.duckdb"
 event_schema = "main"
 vocab_schema = "main"
@@ -13,6 +14,7 @@ vocab_schema = "main"
 concept_mode = "mapped-with-source-fallback"
 num_buckets = 512
 threads = 32
+batch_size = 65536
 include_notes = false
 include_era_tables = false
 
@@ -23,15 +25,15 @@ temporal_held_out_start = "2010-07-01"
 missing_last_visit_policy = "train"
 
 [cache]
-dir = "/Users/na399/GitHub/unc/omop2meds/output/synpuf_omop_cache"
-rebuild = true
+dir = "output/synpuf_omop_cache"
+rebuild = false
 format = "vortex"
 partitions = 512
 reuse_concept_index = true
 require_vortex_sidecars = false
 
 [output]
-path = "/Users/na399/GitHub/unc/omop2meds/output/MEDS_synpuf"
+path = "output/MEDS_synpuf"
 overwrite = true
 compression = "zstd"
 row_group_size = 131072

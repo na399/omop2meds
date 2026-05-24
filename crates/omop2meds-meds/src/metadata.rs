@@ -7,10 +7,8 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::Utc;
 use omop2meds_concepts::CodeMetadataRow;
-use omop2meds_core::{ConvertConfig, ConversionReport, SplitName, SubjectSplits};
+use omop2meds_core::{ConvertConfig, ConversionReport, ParquetWriteSettings, SubjectSplits};
 use parquet::arrow::arrow_writer::ArrowWriter;
-use parquet::basic::Compression;
-use parquet::file::properties::WriterProperties;
 use serde_json::json;
 
 pub fn write_dataset_json(cfg: &ConvertConfig, output_dir: impl AsRef<Path>) -> anyhow::Result<()> {
@@ -36,7 +34,7 @@ pub fn write_conversion_report(report: &ConversionReport, output_dir: impl AsRef
     Ok(())
 }
 
-pub fn write_subject_splits(splits: &SubjectSplits, output_dir: impl AsRef<Path>) -> anyhow::Result<()> {
+pub fn write_subject_splits(splits: &SubjectSplits, output_dir: impl AsRef<Path>, parquet: &ParquetWriteSettings) -> anyhow::Result<()> {
     let metadata_dir = output_dir.as_ref().join("metadata");
     fs::create_dir_all(&metadata_dir)?;
     let mut subject_id = Int64Builder::new();
@@ -52,11 +50,11 @@ pub fn write_subject_splits(splits: &SubjectSplits, output_dir: impl AsRef<Path>
         Field::new("split", DataType::Utf8, false),
     ]));
     let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(subject_id.finish()), Arc::new(split.finish())])?;
-    write_one_batch(metadata_dir.join("subject_splits.parquet"), schema, batch)?;
+    write_one_batch(metadata_dir.join("subject_splits.parquet"), schema, batch, parquet)?;
     Ok(())
 }
 
-pub fn write_code_metadata(rows: &[CodeMetadataRow], output_dir: impl AsRef<Path>) -> anyhow::Result<()> {
+pub fn write_code_metadata(rows: &[CodeMetadataRow], output_dir: impl AsRef<Path>, parquet: &ParquetWriteSettings) -> anyhow::Result<()> {
     let metadata_dir = output_dir.as_ref().join("metadata");
     fs::create_dir_all(&metadata_dir)?;
 
@@ -113,17 +111,38 @@ pub fn write_code_metadata(rows: &[CodeMetadataRow], output_dir: impl AsRef<Path
         Arc::new(standard_concept.finish()),
         Arc::new(invalid_reason.finish()),
     ])?;
-    write_one_batch(metadata_dir.join("codes.parquet"), schema, batch)?;
+    write_one_batch(metadata_dir.join("codes.parquet"), schema, batch, parquet)?;
     Ok(())
 }
 
-fn write_one_batch(path: impl AsRef<Path>, schema: Arc<Schema>, batch: RecordBatch) -> anyhow::Result<()> {
+fn write_one_batch(path: impl AsRef<Path>, schema: Arc<Schema>, batch: RecordBatch, parquet: &ParquetWriteSettings) -> anyhow::Result<()> {
     let file = File::create(path.as_ref())?;
-    let props = WriterProperties::builder().set_compression(Compression::ZSTD(Default::default())).build();
+    let props = parquet.writer_properties();
     let mut writer = ArrowWriter::try_new(file, schema, Some(props))?;
     writer.write(&batch)?;
     writer.close()?;
     Ok(())
+}
+
+pub fn print_conversion_summary(report: &ConversionReport) {
+    let emitted: u64 = report.tables.values().map(|t| t.emitted_events).sum();
+    let skipped_concepts: u64 = report.tables.values().map(|t| t.skipped_missing_concept).sum();
+    println!(
+        "conversion_summary dataset={} version={} source={} events={} skipped_concepts={} missing_concepts={} subjects_tables={}",
+        report.dataset_name,
+        report.dataset_version,
+        report.source_kind,
+        emitted,
+        skipped_concepts,
+        report.concepts.missing,
+        report.tables.len(),
+    );
+    for (table, stats) in &report.tables {
+        println!(
+            "  table={table} input_rows={} emitted_events={} skipped_concept={}",
+            stats.input_rows, stats.emitted_events, stats.skipped_missing_concept
+        );
+    }
 }
 
 fn append_opt_i64(builder: &mut Int64Builder, value: Option<i64>) {
@@ -133,7 +152,3 @@ fn append_opt_str(builder: &mut StringBuilder, value: Option<&str>) {
     if let Some(v) = value { builder.append_value(v); } else { builder.append_null(); }
 }
 
-#[allow(dead_code)]
-fn _split_order(split: SplitName) -> u8 {
-    match split { SplitName::Train => 0, SplitName::Tuning => 1, SplitName::HeldOut => 2 }
-}

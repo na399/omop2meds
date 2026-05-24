@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use arrow::array::{Array, Int64Array, StringArray, TimestampMicrosecondArray};
 use arrow::datatypes::{DataType, TimeUnit};
-use omop2meds_core::Omop2MedsError;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use serde::Deserialize;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Default)]
@@ -21,6 +21,16 @@ impl ValidationSummary {
     pub fn passed(&self) -> bool { self.errors.is_empty() }
 }
 
+#[derive(Debug, Deserialize)]
+struct ConversionReportLite {
+    tables: BTreeMap<String, TableReportLite>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TableReportLite {
+    emitted_events: u64,
+}
+
 pub fn validate_meds(root: impl AsRef<Path>, strict: bool) -> anyhow::Result<ValidationSummary> {
     let root = root.as_ref();
     let mut summary = ValidationSummary::default();
@@ -33,8 +43,10 @@ pub fn validate_meds(root: impl AsRef<Path>, strict: bool) -> anyhow::Result<Val
 
     let code_set = read_codes(metadata.join("codes.parquet")).unwrap_or_default();
     summary.codes = code_set.len();
+    let split_map = read_subject_splits(metadata.join("subject_splits.parquet")).unwrap_or_default();
 
     let mut seen_subject_file: BTreeMap<i64, PathBuf> = BTreeMap::new();
+    let mut subjects_by_split: HashMap<i64, BTreeSet<String>> = HashMap::new();
     let mut all_codes: BTreeSet<String> = BTreeSet::new();
     let data_dir = root.join("data");
     if !data_dir.exists() {
@@ -46,7 +58,13 @@ pub fn validate_meds(root: impl AsRef<Path>, strict: bool) -> anyhow::Result<Val
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("parquet") { continue; }
         summary.data_files += 1;
-        validate_data_file(path, strict, &mut summary, &mut seen_subject_file, &mut all_codes)?;
+        let split_name = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+        validate_data_file(path, strict, &mut summary, &mut seen_subject_file, &mut all_codes, &split_name, &mut subjects_by_split)?;
     }
 
     for code in &all_codes {
@@ -55,8 +73,61 @@ pub fn validate_meds(root: impl AsRef<Path>, strict: bool) -> anyhow::Result<Val
             if strict { break; }
         }
     }
+
+    if strict && !split_map.is_empty() {
+        for (subject_id, expected_split) in &split_map {
+            match subjects_by_split.get(subject_id) {
+                None => summary.errors.push(format!("subject {subject_id} listed in subject_splits but absent from data")),
+                Some(actual) if actual.len() != 1 => {
+                    summary.errors.push(format!("subject {subject_id} appears in multiple split directories"));
+                }
+                Some(actual) if !actual.contains(expected_split) => {
+                    summary.errors.push(format!(
+                        "subject {subject_id} split mismatch: metadata={expected_split} data={}",
+                        actual.iter().next().unwrap()
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if let Ok(report) = read_conversion_report(root.join("conversion_report.json")) {
+            let reported: u64 = report.tables.values().map(|t| t.emitted_events).sum();
+            if summary.data_rows > 0 && reported > 0 {
+                let diff = summary.data_rows.abs_diff(reported);
+                let tolerance = (reported / 100).max(1);
+                if diff > tolerance {
+                    summary.errors.push(format!(
+                        "data row count ({}) differs from conversion_report emitted events ({})",
+                        summary.data_rows, reported
+                    ));
+                }
+            }
+        }
+    }
+
     summary.subjects = seen_subject_file.len();
     Ok(summary)
+}
+
+fn read_conversion_report(path: PathBuf) -> anyhow::Result<ConversionReportLite> {
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+
+fn read_subject_splits(path: PathBuf) -> anyhow::Result<HashMap<i64, String>> {
+    if !path.exists() { return Ok(HashMap::new()); }
+    let file = File::open(path)?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    let mut reader = builder.build()?;
+    let mut out = HashMap::new();
+    while let Some(batch) = reader.next() {
+        let batch = batch?;
+        let subject_arr = batch.column_by_name("subject_id").unwrap().as_any().downcast_ref::<Int64Array>().unwrap();
+        let split_arr = batch.column_by_name("split").unwrap().as_any().downcast_ref::<StringArray>().unwrap();
+        for row in 0..batch.num_rows() {
+            out.insert(subject_arr.value(row), split_arr.value(row).to_string());
+        }
+    }
+    Ok(out)
 }
 
 fn read_codes(path: PathBuf) -> anyhow::Result<BTreeSet<String>> {
@@ -76,7 +147,15 @@ fn read_codes(path: PathBuf) -> anyhow::Result<BTreeSet<String>> {
     Ok(out)
 }
 
-fn validate_data_file(path: &Path, strict: bool, summary: &mut ValidationSummary, seen_subject_file: &mut BTreeMap<i64, PathBuf>, all_codes: &mut BTreeSet<String>) -> anyhow::Result<()> {
+fn validate_data_file(
+    path: &Path,
+    strict: bool,
+    summary: &mut ValidationSummary,
+    seen_subject_file: &mut BTreeMap<i64, PathBuf>,
+    all_codes: &mut BTreeSet<String>,
+    split_name: &str,
+    subjects_by_split: &mut HashMap<i64, BTreeSet<String>>,
+) -> anyhow::Result<()> {
     let file = File::open(path)?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
     let schema = builder.schema().clone();
@@ -118,6 +197,7 @@ fn validate_data_file(path: &Path, strict: bool, summary: &mut ValidationSummary
             let sid = subject_arr.value(row);
             let code = code_arr.value(row).to_string();
             all_codes.insert(code);
+            subjects_by_split.entry(sid).or_default().insert(split_name.to_string());
 
             if let Some(prev) = last_subject {
                 if sid != prev {

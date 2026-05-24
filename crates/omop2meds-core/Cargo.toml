@@ -17,3 +17,4 @@ sha2.workspace = true
 hex.workspace = true
 num_cpus.workspace = true
 arrow.workspace = true
+parquet = { workspace = true }

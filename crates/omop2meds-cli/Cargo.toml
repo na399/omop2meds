@@ -29,3 +29,8 @@ omop2meds-concepts = { path = "../omop2meds-concepts" }
 omop2meds-eventize = { path = "../omop2meds-eventize" }
 omop2meds-meds = { path = "../omop2meds-meds" }
 omop2meds-validate = { path = "../omop2meds-validate" }
+arrow.workspace = true
+
+[dev-dependencies]
+duckdb = { workspace = true }
+tempfile.workspace = true

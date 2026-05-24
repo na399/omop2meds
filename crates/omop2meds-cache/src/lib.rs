@@ -7,12 +7,10 @@ use std::sync::Arc;
 use arrow::array::{ArrayRef, NullArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use omop2meds_core::{CacheFormat, ColumnSpec, Omop2MedsError, OmopBatchSource, OmopTable, SchemaRole, V01_CACHE_TABLES};
+use omop2meds_core::{CacheFormat, ColumnSpec, Omop2MedsError, OmopBatchSource, OmopTable, ParquetWriteSettings, SchemaRole, V01_CACHE_TABLES, duckdb_source_fingerprint};
 use omop2meds_source_duckdb::DuckDbSource;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::arrow_writer::ArrowWriter;
-use parquet::basic::Compression;
-use parquet::file::properties::WriterProperties;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -28,6 +26,8 @@ pub struct CacheOptions {
     pub threads: usize,
     pub partitions: usize,
     pub require_vortex_sidecars: bool,
+    pub parquet: ParquetWriteSettings,
+    pub batch_size: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +36,12 @@ pub struct CacheManifest {
     pub event_schema: String,
     pub vocab_schema: String,
     pub partitions: usize,
+    /// Canonical DuckDB path used when the cache was built.
+    #[serde(default)]
+    pub duckdb_path: Option<String>,
+    /// Fingerprint of the DuckDB source at cache build time.
+    #[serde(default)]
+    pub duckdb_fingerprint: Option<String>,
     /// True when `format = vortex` but Parquet shadows are retained for stable Rust Arrow reads.
     pub parquet_shadow_for_vortex: bool,
     pub tables: Vec<CachedTableInfo>,
@@ -64,6 +70,50 @@ impl CacheManifest {
     pub fn load(cache_dir: &Path) -> anyhow::Result<Self> {
         Ok(serde_json::from_slice(&fs::read(Self::path(cache_dir))?)?)
     }
+
+    pub fn validate_for_source(
+        &self,
+        duckdb_path: &Path,
+        event_schema: &str,
+        vocab_schema: &str,
+        partitions: usize,
+    ) -> anyhow::Result<()> {
+        if self.event_schema != event_schema {
+            anyhow::bail!(
+                "cache event_schema mismatch: manifest={} config={event_schema}",
+                self.event_schema
+            );
+        }
+        if self.vocab_schema != vocab_schema {
+            anyhow::bail!(
+                "cache vocab_schema mismatch: manifest={} config={vocab_schema}",
+                self.vocab_schema
+            );
+        }
+        if self.partitions != partitions {
+            anyhow::bail!(
+                "cache partitions mismatch: manifest={} config={partitions}",
+                self.partitions
+            );
+        }
+        let fingerprint = duckdb_source_fingerprint(duckdb_path)?;
+        if let Some(expected) = &self.duckdb_fingerprint {
+            if expected != &fingerprint {
+                anyhow::bail!("cache DuckDB fingerprint mismatch; rebuild the cache with --rebuild-cache");
+            }
+        }
+        if let Some(cached_path) = &self.duckdb_path {
+            let current = duckdb_path.canonicalize().unwrap_or_else(|_| duckdb_path.to_path_buf());
+            if cached_path != &current.to_string_lossy() {
+                warn!(
+                    cached_path,
+                    current = %current.display(),
+                    "cache DuckDB path differs from current config; fingerprint still matched"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Compatibility wrapper used by the CLI.
@@ -86,6 +136,11 @@ pub fn cache_all_from_duckdb(
         threads,
         partitions: threads.max(1).saturating_mul(4).max(64),
         require_vortex_sidecars: false,
+        parquet: ParquetWriteSettings {
+            compression: parquet::basic::Compression::ZSTD(Default::default()),
+            row_group_size: 131_072,
+        },
+        batch_size: 65_536,
     })
 }
 
@@ -113,11 +168,16 @@ pub fn refresh_duckdb_cache(opts: &CacheOptions) -> anyhow::Result<CacheManifest
             .collect::<anyhow::Result<Vec<_>>>()
     })?;
 
+    let fingerprint = duckdb_source_fingerprint(&opts.duckdb_path)?;
+    let canonical_path = opts.duckdb_path.canonicalize().unwrap_or_else(|_| opts.duckdb_path.clone());
+
     let manifest = CacheManifest {
         format: opts.format,
         event_schema: opts.event_schema.clone(),
         vocab_schema: opts.vocab_schema.clone(),
         partitions: opts.partitions,
+        duckdb_path: Some(canonical_path.to_string_lossy().into_owned()),
+        duckdb_fingerprint: Some(fingerprint),
         parquet_shadow_for_vortex: matches!(opts.format, CacheFormat::Vortex),
         tables: infos,
     };
@@ -142,12 +202,15 @@ fn cache_one_table(opts: &CacheOptions, table: OmopTable) -> anyhow::Result<Opti
 
     let shard_results = (0..shard_count).into_par_iter()
         .map(|shard| -> anyhow::Result<(String, Option<String>, u64)> {
+            if shard_count > 1 && (shard == 0 || shard + 1 == shard_count || (shard + 1) % 64 == 0) {
+                info!(table = table.name(), shard = shard + 1, total = shard_count, "caching shard");
+            }
             let source = DuckDbSource::open(&opts.duckdb_path, &opts.event_schema, &opts.vocab_schema)?;
             let parquet_path = table_dir.join(format!("part-{shard:05}.parquet"));
             let filter = if has_person {
                 Some(format!("hash(\"person_id\") % {} = {}", shard_count, shard))
             } else { None };
-            let rows = write_duckdb_table_to_parquet(&source, table, &columns, filter.as_deref(), &parquet_path)?;
+            let rows = write_duckdb_table_to_parquet(&source, table, &columns, filter.as_deref(), &parquet_path, &opts.parquet)?;
             let vortex_rel = if matches!(opts.format, CacheFormat::Vortex) {
                 match build_vortex_sidecar(&parquet_path) {
                     Ok(Some(path)) => Some(relative(&opts.cache_dir, &path)),
@@ -170,7 +233,7 @@ fn cache_one_table(opts: &CacheOptions, table: OmopTable) -> anyhow::Result<Opti
     Ok(Some(CachedTableInfo { table: table.name().to_string(), role: table.role(), parquet_files, vortex_files, rows }))
 }
 
-fn write_duckdb_table_to_parquet(source: &DuckDbSource, table: OmopTable, columns: &[ColumnSpec], filter: Option<&str>, path: &Path) -> anyhow::Result<u64> {
+fn write_duckdb_table_to_parquet(source: &DuckDbSource, table: OmopTable, columns: &[ColumnSpec], filter: Option<&str>, path: &Path, parquet: &ParquetWriteSettings) -> anyhow::Result<u64> {
     let mut writer: Option<ArrowWriter<File>> = None;
     let mut rows = 0u64;
     let sql = source.projection_sql_with_filter(table, columns, filter)?;
@@ -178,23 +241,24 @@ fn write_duckdb_table_to_parquet(source: &DuckDbSource, table: OmopTable, column
         rows += batch.num_rows() as u64;
         if writer.is_none() {
             let file = File::create(path)?;
-            let props = WriterProperties::builder().set_compression(Compression::ZSTD(Default::default())).build();
+            let props = parquet.writer_properties();
             writer = Some(ArrowWriter::try_new(file, batch.schema(), Some(props))?);
         }
         writer.as_mut().unwrap().write(&batch)?;
         Ok(())
     })?;
-    if let Some(w) = writer { w.close()?; } else { write_empty_parquet(columns, path)?; }
+    if let Some(w) = writer { w.close()?; } else { write_empty_parquet(columns, path, parquet)?; }
     Ok(rows)
 }
 
-fn write_empty_parquet(columns: &[ColumnSpec], path: &Path) -> anyhow::Result<()> {
+fn write_empty_parquet(columns: &[ColumnSpec], path: &Path, parquet: &ParquetWriteSettings) -> anyhow::Result<()> {
     let fields: Vec<Field> = columns.iter().map(|c| Field::new(c.name, DataType::Null, true)).collect();
     let schema = Arc::new(Schema::new(fields));
     let arrays: Vec<ArrayRef> = columns.iter().map(|_| Arc::new(NullArray::new(0)) as ArrayRef).collect();
     let batch = RecordBatch::try_new(schema.clone(), arrays)?;
     let file = File::create(path)?;
-    let mut writer = ArrowWriter::try_new(file, schema, None)?;
+    let props = parquet.writer_properties();
+    let mut writer = ArrowWriter::try_new(file, schema, Some(props))?;
     writer.write(&batch)?;
     writer.close()?;
     Ok(())
@@ -220,15 +284,20 @@ fn build_vortex_sidecar(parquet_path: &Path) -> anyhow::Result<Option<PathBuf>> 
 pub struct CachedTableSource {
     cache_dir: PathBuf,
     manifest: CacheManifest,
+    batch_size: usize,
 }
 
 pub type CachedOmopSource = CachedTableSource;
 
 impl CachedTableSource {
     pub fn open(cache_dir: impl AsRef<Path>) -> anyhow::Result<Self> {
+        Self::open_with_batch_size(cache_dir, 65_536)
+    }
+
+    pub fn open_with_batch_size(cache_dir: impl AsRef<Path>, batch_size: usize) -> anyhow::Result<Self> {
         let cache_dir = cache_dir.as_ref().to_path_buf();
         let manifest = CacheManifest::load(&cache_dir)?;
-        Ok(Self { cache_dir, manifest })
+        Ok(Self { cache_dir, manifest, batch_size: batch_size.max(1) })
     }
 
     fn table_info(&self, table: OmopTable) -> Option<&CachedTableInfo> {
@@ -261,7 +330,7 @@ impl OmopBatchSource for CachedTableSource {
             let path = self.cache_dir.join(rel);
             let file = File::open(&path)?;
             let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
-            let reader = builder.with_batch_size(65_536).build()?;
+            let reader = builder.with_batch_size(self.batch_size).build()?;
             for batch in reader {
                 let batch = batch?;
                 rows += batch.num_rows() as u64;

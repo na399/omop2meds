@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::{CacheFormat, ConceptMode, MissingLastVisitPolicy, Omop2MedsError, SplitStrategy};
+use crate::{CacheFormat, ConceptMode, MissingLastVisitPolicy, Omop2MedsError, SplitStrategy, parse_compression};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
@@ -193,8 +193,29 @@ impl ConvertConfig {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.conversion.num_buckets == 0 {
+            return Err(anyhow::anyhow!("conversion.num_buckets must be > 0"));
+        }
+        if self.conversion.threads == 0 {
+            return Err(anyhow::anyhow!("conversion.threads must be > 0"));
+        }
+        if self.conversion.batch_size == 0 {
+            return Err(anyhow::anyhow!("conversion.batch_size must be > 0"));
+        }
+        if self.output.row_group_size == 0 {
+            return Err(anyhow::anyhow!("output.row_group_size must be > 0"));
+        }
+        parse_compression(&self.output.compression)?;
+
         let sum = self.split.train_ratio + self.split.tuning_ratio + self.split.held_out_ratio;
-        if self.split.train_ratio < 0.0 || self.split.tuning_ratio < 0.0 || self.split.held_out_ratio < 0.0 || sum <= 0.0 || sum > 1.0000001 {
+        if self.split.train_ratio < 0.0 || self.split.tuning_ratio < 0.0 || self.split.held_out_ratio < 0.0 {
+            return Err(Omop2MedsError::InvalidSplitRatios.into());
+        }
+        if matches!(self.split.strategy, SplitStrategy::Random) {
+            if sum <= 0.0 || (sum - 1.0).abs() > 0.0000001 {
+                return Err(Omop2MedsError::InvalidSplitRatios.into());
+            }
+        } else if sum <= 0.0 || sum > 1.0000001 {
             return Err(Omop2MedsError::InvalidSplitRatios.into());
         }
         if self.cache.dir.is_some() && self.cache.partitions == 0 {

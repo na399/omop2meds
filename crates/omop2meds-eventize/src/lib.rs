@@ -1,7 +1,7 @@
-use omop2meds_concepts::{CodeMetadataBuilder, ConceptResolver, ResolvedConcept};
+use omop2meds_concepts::{CodeMetadataBuilder, ConceptInfo, ConceptResolver, ResolvedConcept};
 use omop2meds_core::arrow_ext::{first_time_us, BatchView};
 use omop2meds_core::{ColumnSpec, ConvertConfig, ConversionReport, EventSink, MedsEvent, OmopBatchSource, OmopTable};
-use tracing::{info, warn};
+use tracing::info;
 
 pub struct EventizeContext<'a> {
     pub cfg: &'a ConvertConfig,
@@ -16,9 +16,32 @@ impl<'a> EventizeContext<'a> {
     }
 
     pub fn resolve(&mut self, mapped: Option<i64>, source: Option<i64>) -> Option<ResolvedConcept> {
-        let res = self.resolver.resolve(self.cfg.conversion.concept_mode, mapped, source, self.report);
-        if res.is_none() { self.report.concepts.missing += 1; }
-        res
+        if let Some(res) = self.resolver.resolve(self.cfg.conversion.concept_mode, mapped, source, self.report) {
+            return Some(res);
+        }
+        if self.cfg.conversion.allow_missing_concepts {
+            let concept_id = mapped.or(source).unwrap_or(0);
+            let info = ConceptInfo {
+                concept_id,
+                vocabulary_id: "OMOP".into(),
+                concept_code: concept_id.to_string(),
+                concept_name: "Unknown concept".into(),
+                domain_id: String::new(),
+                concept_class_id: String::new(),
+                standard_concept: None,
+                invalid_reason: Some("missing".into()),
+            };
+            self.report.concepts.synthetic += 1;
+            return Some(ResolvedConcept {
+                concept_id,
+                code: format!("OMOP//{concept_id}"),
+                info,
+                used_source_fallback: false,
+                used_source_mode: false,
+            });
+        }
+        self.report.concepts.missing += 1;
+        None
     }
 }
 

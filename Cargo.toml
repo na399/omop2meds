@@ -17,7 +17,7 @@ version = "1.0.0-alpha.2"
 license = "Apache-2.0"
 authors = ["omop2meds contributors"]
 rust-version = "1.80"
-repository = "https://example.invalid/omop2meds"
+repository = "https://github.com/unc/omop2meds"
 
 [workspace.dependencies]
 # Workspace core dependencies

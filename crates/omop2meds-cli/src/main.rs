@@ -1,12 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use omop2meds_cache::{refresh_duckdb_cache, CacheOptions, CachedOmopSource};
+use arrow::array::Array;
+use omop2meds_cache::{refresh_duckdb_cache, CacheManifest, CacheOptions, CachedOmopSource};
 use omop2meds_concepts::{CodeMetadataBuilder, ConceptResolver};
-use omop2meds_core::{build_subject_splits, CacheConfig, CacheFormat, ConceptMode, ConversionConfig, ConversionReport, ConvertConfig, MissingLastVisitPolicy, Omop2MedsError, OmopBatchSource, OutputConfig, ProjectConfig, SourceConfig, SplitConfig, SplitStrategy};
+use omop2meds_core::{build_subject_splits, CacheConfig, CacheFormat, ConceptMode, ConversionConfig, ConversionReport, ConvertConfig, MissingLastVisitPolicy, Omop2MedsError, OmopBatchSource, OutputConfig, ParquetWriteSettings, ProjectConfig, SourceConfig, SplitConfig, SplitStrategy};
 use omop2meds_eventize::{event_tables_v1, process_all, process_table, EventizeContext};
-use omop2meds_meds::{finalize_bucket_dirs_to_meds, write_code_metadata, write_conversion_report, write_dataset_json, write_subject_splits, BucketWriter};
+use omop2meds_meds::{finalize_bucket_dirs_to_meds, print_conversion_summary, write_code_metadata, write_conversion_report, write_dataset_json, write_subject_splits, BucketWriter};
 use omop2meds_source_duckdb::DuckDbSource;
 use rayon::prelude::*;
 use tracing::{info, warn};
@@ -52,10 +54,12 @@ struct ConvertDuckdbArgs {
     #[arg(long)] cache_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "vortex")] cache_format: CacheFormatArg,
     #[arg(long)] rebuild_cache: bool,
-    #[arg(long)] use_cache: bool,
     #[arg(long, default_value_t = 128)] cache_partitions: usize,
     #[arg(long)] require_vortex_sidecars: bool,
     #[arg(long)] reuse_concept_index: bool,
+    #[arg(long, default_value_t = true)] emit_end_events: bool,
+    #[arg(long, default_value_t = true)] allow_missing_optional_tables: bool,
+    #[arg(long, value_enum, default_value = "train")] missing_last_visit_policy: MissingLastVisitPolicyArg,
 }
 
 #[derive(Debug, Args)]
@@ -69,6 +73,9 @@ struct CacheDuckdbArgs {
     #[arg(long, default_value_t = 128)] partitions: usize,
     #[arg(long)] require_vortex_sidecars: bool,
     #[arg(long)] overwrite: bool,
+    #[arg(long, default_value = "zstd")] compression: String,
+    #[arg(long, default_value_t = 131_072)] row_group_size: usize,
+    #[arg(long, default_value_t = 65_536)] batch_size: usize,
 }
 
 #[derive(Debug, Args)]
@@ -111,6 +118,19 @@ impl From<SplitStrategyArg> for SplitStrategy {
 }
 
 #[derive(Clone, Debug, ValueEnum)]
+enum MissingLastVisitPolicyArg { Train, Exclude, Error, UseLastEventTime }
+impl From<MissingLastVisitPolicyArg> for MissingLastVisitPolicy {
+    fn from(v: MissingLastVisitPolicyArg) -> Self {
+        match v {
+            MissingLastVisitPolicyArg::Train => MissingLastVisitPolicy::Train,
+            MissingLastVisitPolicyArg::Exclude => MissingLastVisitPolicy::Exclude,
+            MissingLastVisitPolicyArg::Error => MissingLastVisitPolicy::Error,
+            MissingLastVisitPolicyArg::UseLastEventTime => MissingLastVisitPolicy::UseLastEventTime,
+        }
+    }
+}
+
+#[derive(Clone, Debug, ValueEnum)]
 enum CacheFormatArg { Parquet, Vortex }
 impl From<CacheFormatArg> for CacheFormat {
     fn from(v: CacheFormatArg) -> Self { match v { CacheFormatArg::Parquet => CacheFormat::Parquet, CacheFormatArg::Vortex => CacheFormat::Vortex } }
@@ -130,34 +150,86 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn cfg_from_args(args: &ConvertDuckdbArgs) -> anyhow::Result<ConvertConfig> {
-    if let Some(path) = &args.config {
-        let mut cfg = ConvertConfig::from_toml(path)?;
-        if args.overwrite { cfg.output.overwrite = true; }
-        return Ok(cfg);
-    }
+    let mut cfg = if let Some(path) = &args.config {
+        ConvertConfig::from_toml(path)?
+    } else {
+        build_cfg_from_cli(args)?
+    };
+    apply_cli_overrides(&mut cfg, args);
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+fn build_cfg_from_cli(args: &ConvertDuckdbArgs) -> anyhow::Result<ConvertConfig> {
     let duckdb = args.duckdb.clone().ok_or_else(|| anyhow::anyhow!("--duckdb is required unless --config is used"))?;
     let out = args.out.clone().ok_or_else(|| anyhow::anyhow!("--out is required unless --config is used"))?;
     let dataset_name = args.dataset_name.clone().unwrap_or_else(|| "omop_dataset".to_string());
     let dataset_version = args.dataset_version.clone().unwrap_or_else(|| "unknown".to_string());
     let vocab_schema = args.vocab_schema.clone().unwrap_or_else(|| args.event_schema.clone());
-    let split_strategy: SplitStrategy = args.split_strategy.clone().into();
-    let cfg = ConvertConfig {
+    Ok(ConvertConfig {
         project: ProjectConfig { dataset_name, dataset_version, omop_version: args.omop_version.clone(), meds_version: "0.3.3".to_string() },
         source: SourceConfig { duckdb_path: duckdb, event_schema: args.event_schema.clone(), vocab_schema },
-        conversion: ConversionConfig { concept_mode: args.concept_mode.clone().into(), num_buckets: args.buckets, threads: args.threads, ..ConversionConfig::default() },
-        split: SplitConfig { strategy: split_strategy, train_ratio: args.train_ratio, tuning_ratio: args.tuning_ratio, held_out_ratio: args.held_out_ratio, seed: args.seed, temporal_tuning_start: args.temporal_tuning_start, temporal_held_out_start: args.temporal_held_out_start, missing_last_visit_policy: MissingLastVisitPolicy::Train },
-        cache: CacheConfig { dir: args.cache_dir.clone(), format: args.cache_format.clone().into(), rebuild: args.rebuild_cache, partitions: args.cache_partitions, reuse_concept_index: args.reuse_concept_index, require_vortex_sidecars: args.require_vortex_sidecars },
+        conversion: ConversionConfig {
+            concept_mode: args.concept_mode.clone().into(),
+            num_buckets: args.buckets,
+            threads: args.threads,
+            emit_end_events: args.emit_end_events,
+            allow_missing_optional_tables: args.allow_missing_optional_tables,
+            ..ConversionConfig::default()
+        },
+        split: SplitConfig {
+            strategy: args.split_strategy.clone().into(),
+            train_ratio: args.train_ratio,
+            tuning_ratio: args.tuning_ratio,
+            held_out_ratio: args.held_out_ratio,
+            seed: args.seed,
+            temporal_tuning_start: args.temporal_tuning_start,
+            temporal_held_out_start: args.temporal_held_out_start,
+            missing_last_visit_policy: args.missing_last_visit_policy.clone().into(),
+        },
+        cache: CacheConfig {
+            dir: args.cache_dir.clone(),
+            format: args.cache_format.clone().into(),
+            rebuild: args.rebuild_cache,
+            partitions: args.cache_partitions,
+            reuse_concept_index: args.reuse_concept_index,
+            require_vortex_sidecars: args.require_vortex_sidecars,
+        },
         output: OutputConfig { path: out, overwrite: args.overwrite, compression: "zstd".to_string(), row_group_size: 131_072 },
-    };
-    cfg.validate()?;
-    Ok(cfg)
+    })
+}
+
+fn apply_cli_overrides(cfg: &mut ConvertConfig, args: &ConvertDuckdbArgs) {
+    if args.overwrite { cfg.output.overwrite = true; }
+    if args.rebuild_cache { cfg.cache.rebuild = true; }
+    if let Some(duckdb) = &args.duckdb { cfg.source.duckdb_path = duckdb.clone(); }
+    if let Some(out) = &args.out { cfg.output.path = out.clone(); }
+    if let Some(cache_dir) = &args.cache_dir { cfg.cache.dir = Some(cache_dir.clone()); }
+    if args.config.is_none() { return; }
+    if let Some(vocab_schema) = &args.vocab_schema { cfg.source.vocab_schema = vocab_schema.clone(); }
+    if let Some(dataset_name) = &args.dataset_name { cfg.project.dataset_name = dataset_name.clone(); }
+    if let Some(dataset_version) = &args.dataset_version { cfg.project.dataset_version = dataset_version.clone(); }
+}
+
+fn cache_options_from_cfg(cfg: &ConvertConfig, refresh: bool) -> anyhow::Result<CacheOptions> {
+    Ok(CacheOptions {
+        duckdb_path: cfg.source.duckdb_path.clone(),
+        event_schema: cfg.source.event_schema.clone(),
+        vocab_schema: cfg.source.vocab_schema.clone(),
+        cache_dir: cfg.cache.dir.clone().expect("cache dir required"),
+        format: cfg.cache.format,
+        refresh,
+        threads: cfg.conversion.threads,
+        partitions: cfg.cache.partitions,
+        require_vortex_sidecars: cfg.cache.require_vortex_sidecars,
+        parquet: ParquetWriteSettings::from_output(&cfg.output)?,
+        batch_size: cfg.conversion.batch_size,
+    })
 }
 
 fn convert_duckdb(args: ConvertDuckdbArgs) -> anyhow::Result<()> {
-    if args.use_cache && args.cache_dir.is_none() {
-        anyhow::bail!("--use-cache requires --cache-dir; otherwise omit --use-cache and run direct DuckDB conversion");
-    }
     let cfg = cfg_from_args(&args)?;
+    let parquet = ParquetWriteSettings::from_output(&cfg.output)?;
     rayon::ThreadPoolBuilder::new().num_threads(cfg.conversion.threads).build_global().ok();
 
     if cfg.output.path.exists() {
@@ -170,34 +242,34 @@ fn convert_duckdb(args: ConvertDuckdbArgs) -> anyhow::Result<()> {
 
     let duck = DuckDbSource::open(&cfg.source.duckdb_path, &cfg.source.event_schema, &cfg.source.vocab_schema)?;
     for line in duck.inspect_v1()? { info!(%line); }
+    warn_if_temporal_split_outside_visits(&duck, &cfg)?;
 
     let cache_dir = cfg.cache.dir.clone();
     if let Some(cache_dir) = &cache_dir {
-        if cfg.cache.rebuild || !omop2meds_cache::CacheManifest::path(cache_dir).exists() {
+        let manifest_path = CacheManifest::path(cache_dir);
+        if !cfg.cache.rebuild && manifest_path.exists() {
+            let manifest = CacheManifest::load(cache_dir)?;
+            manifest.validate_for_source(
+                &cfg.source.duckdb_path,
+                &cfg.source.event_schema,
+                &cfg.source.vocab_schema,
+                cfg.cache.partitions,
+            )?;
+            info!(cache_dir = %cache_dir.display(), "reusing existing cache");
+        } else {
             info!(cache_dir = %cache_dir.display(), ?cfg.cache.format, "materializing DuckDB tables into cache");
-            refresh_duckdb_cache(&CacheOptions {
-                duckdb_path: cfg.source.duckdb_path.clone(),
-                event_schema: cfg.source.event_schema.clone(),
-                vocab_schema: cfg.source.vocab_schema.clone(),
-                cache_dir: cache_dir.clone(),
-                format: cfg.cache.format,
-                refresh: true,
-                threads: cfg.conversion.threads,
-                partitions: cfg.cache.partitions,
-                require_vortex_sidecars: cfg.cache.require_vortex_sidecars,
-            })?;
+            refresh_duckdb_cache(&cache_options_from_cfg(&cfg, true)?)?;
         }
     }
 
     if let Some(cache_dir) = cache_dir.as_ref() {
-        // Cache use is the default once --cache-dir is provided. Direct DuckDB streaming remains the fallback when no cache is supplied.
-        return convert_from_cache_parallel(cache_dir, &cfg, &work_dir);
+        return convert_from_cache_parallel(cache_dir, &cfg, &work_dir, &parquet);
     }
 
-    convert_from_source(&duck, &cfg, &work_dir)
+    convert_from_source(&duck, &cfg, &work_dir, &parquet)
 }
 
-fn convert_from_source(source: &dyn OmopBatchSource, cfg: &ConvertConfig, work_dir: &Path) -> anyhow::Result<()> {
+fn convert_from_source(source: &dyn OmopBatchSource, cfg: &ConvertConfig, work_dir: &Path, parquet: &ParquetWriteSettings) -> anyhow::Result<()> {
     info!(using_cache = false, "building subject splits");
     let splits = build_subject_splits(source, cfg)?;
     info!(subjects = splits.len(), "built subject splits");
@@ -205,7 +277,7 @@ fn convert_from_source(source: &dyn OmopBatchSource, cfg: &ConvertConfig, work_d
     let resolver = ConceptResolver::from_source(source)?;
     let mut report = ConversionReport::new(cfg.project.dataset_name.clone(), cfg.project.dataset_version.clone(), cfg.project.omop_version.clone(), cfg.source.event_schema.clone(), cfg.source.vocab_schema.clone());
     let mut code_metadata = CodeMetadataBuilder::new();
-    let mut bucket_writer = BucketWriter::new(work_dir, cfg.conversion.num_buckets)?;
+    let mut bucket_writer = BucketWriter::new(work_dir, cfg.conversion.num_buckets, parquet.clone())?;
     {
         let mut ctx = EventizeContext { cfg, resolver: &resolver, code_metadata: &mut code_metadata, report: &mut report };
         process_all(source, &mut ctx, &mut bucket_writer)?;
@@ -213,36 +285,49 @@ fn convert_from_source(source: &dyn OmopBatchSource, cfg: &ConvertConfig, work_d
 
     bucket_writer.finalize_to_meds(&cfg.output.path, &splits)?;
     write_dataset_json(cfg, &cfg.output.path)?;
-    write_subject_splits(&splits, &cfg.output.path)?;
-    write_code_metadata(&code_metadata.rows(), &cfg.output.path)?;
+    write_subject_splits(&splits, &cfg.output.path, parquet)?;
+    write_code_metadata(&code_metadata.rows(), &cfg.output.path, parquet)?;
     report.finish();
     write_conversion_report(&report, &cfg.output.path)?;
+    print_conversion_summary(&report);
     if let Err(err) = fs::remove_dir_all(work_dir) { warn!(?err, "failed to remove work dir"); }
     info!(output = %cfg.output.path.display(), "conversion complete");
     Ok(())
 }
 
-fn convert_from_cache_parallel(cache_dir: &Path, cfg: &ConvertConfig, work_dir: &Path) -> anyhow::Result<()> {
-    let cached = CachedOmopSource::open(cache_dir)?;
+fn convert_from_cache_parallel(cache_dir: &Path, cfg: &ConvertConfig, work_dir: &Path, parquet: &ParquetWriteSettings) -> anyhow::Result<()> {
+    let cached = CachedOmopSource::open_with_batch_size(cache_dir, cfg.conversion.batch_size)?;
     for line in cached.inspect_v1()? { info!(%line); }
     info!(using_cache = true, cache_dir = %cache_dir.display(), "building subject splits from cached source");
     let splits = build_subject_splits(&cached, cfg)?;
     info!(subjects = splits.len(), "built subject splits");
 
     let index_path = cache_dir.join("indexes").join("concept_resolver.bin");
+    let concept_rows = cached.row_count(omop2meds_core::OmopTable::Concept).unwrap_or(0);
+    let relationship_rows = cached.row_count(omop2meds_core::OmopTable::ConceptRelationship).unwrap_or(0);
     let resolver = if cfg.cache.reuse_concept_index && index_path.exists() {
-        ConceptResolver::load_index(&index_path)?
+        match ConceptResolver::load_index_with_metadata(&index_path, &cfg.source.vocab_schema, concept_rows, relationship_rows) {
+            Ok((resolver, _)) => resolver,
+            Err(e) => {
+                warn!(?e, "concept index cache invalid; rebuilding");
+                let r = ConceptResolver::from_source(&cached)?;
+                r.save_index_with_metadata(&index_path, &cfg.source.vocab_schema, concept_rows, relationship_rows)?;
+                r
+            }
+        }
     } else {
         let r = ConceptResolver::from_source(&cached)?;
-        if cfg.cache.reuse_concept_index { r.save_index(&index_path)?; }
+        if cfg.cache.reuse_concept_index {
+            r.save_index_with_metadata(&index_path, &cfg.source.vocab_schema, concept_rows, relationship_rows)?;
+        }
         r
     };
 
     let results: Vec<anyhow::Result<(PathBuf, ConversionReport, CodeMetadataBuilder)>> = event_tables_v1().par_iter().map(|table| {
-        let local_source = CachedOmopSource::open(cache_dir)?;
+        let local_source = CachedOmopSource::open_with_batch_size(cache_dir, cfg.conversion.batch_size)?;
         let table_work = work_dir.join(format!("table-{}", table.name()));
         fs::create_dir_all(&table_work)?;
-        let mut writer = BucketWriter::new(&table_work, cfg.conversion.num_buckets)?;
+        let mut writer = BucketWriter::new(&table_work, cfg.conversion.num_buckets, parquet.clone())?;
         let mut local_report = ConversionReport::new(cfg.project.dataset_name.clone(), cfg.project.dataset_version.clone(), cfg.project.omop_version.clone(), cfg.source.event_schema.clone(), cfg.source.vocab_schema.clone());
         local_report.source_kind = "cache".to_string();
         local_report.messages.push(format!("eventized table {} from cache", table.name()));
@@ -273,12 +358,13 @@ fn convert_from_cache_parallel(cache_dir: &Path, cfg: &ConvertConfig, work_dir: 
     code_metadata.observe_synthetic("OBSERVATION_PERIOD//start", "Observation period start", &mut report);
     code_metadata.observe_synthetic("OBSERVATION_PERIOD//end", "Observation period end", &mut report);
 
-    finalize_bucket_dirs_to_meds(&bucket_dirs, cfg.conversion.num_buckets, &cfg.output.path, &splits)?;
+    finalize_bucket_dirs_to_meds(&bucket_dirs, cfg.conversion.num_buckets, &cfg.output.path, &splits, parquet)?;
     write_dataset_json(cfg, &cfg.output.path)?;
-    write_subject_splits(&splits, &cfg.output.path)?;
-    write_code_metadata(&code_metadata.rows(), &cfg.output.path)?;
+    write_subject_splits(&splits, &cfg.output.path, parquet)?;
+    write_code_metadata(&code_metadata.rows(), &cfg.output.path, parquet)?;
     report.finish();
     write_conversion_report(&report, &cfg.output.path)?;
+    print_conversion_summary(&report);
     if let Err(err) = fs::remove_dir_all(work_dir) { warn!(?err, "failed to remove work dir"); }
     info!(output = %cfg.output.path.display(), "cached parallel conversion complete");
     Ok(())
@@ -287,6 +373,10 @@ fn convert_from_cache_parallel(cache_dir: &Path, cfg: &ConvertConfig, work_dir: 
 fn cache_duckdb(args: CacheDuckdbArgs) -> anyhow::Result<()> {
     rayon::ThreadPoolBuilder::new().num_threads(args.threads).build_global().ok();
     let vocab_schema = args.vocab_schema.unwrap_or_else(|| args.event_schema.clone());
+    let parquet = ParquetWriteSettings {
+        compression: omop2meds_core::parse_compression(&args.compression)?,
+        row_group_size: args.row_group_size.max(1),
+    };
     let manifest = refresh_duckdb_cache(&CacheOptions {
         duckdb_path: args.duckdb,
         event_schema: args.event_schema,
@@ -297,6 +387,8 @@ fn cache_duckdb(args: CacheDuckdbArgs) -> anyhow::Result<()> {
         threads: args.threads,
         partitions: args.partitions,
         require_vortex_sidecars: args.require_vortex_sidecars,
+        parquet,
+        batch_size: args.batch_size,
     })?;
     println!("cached {} tables into {}", manifest.tables.len(), args.cache_dir.display());
     for t in manifest.tables { println!("{} rows={} parquet_files={} vortex_files={}", t.table, t.rows, t.parquet_files.len(), t.vortex_files.len()); }
@@ -319,13 +411,20 @@ fn inspect_cache(args: InspectCacheArgs) -> anyhow::Result<()> {
 fn validate(args: ValidateArgs) -> anyhow::Result<()> {
     let summary = omop2meds_validate::validate_meds(&args.meds, args.strict)?;
     println!("data_files={} rows={} subjects={} codes={} passed={}", summary.data_files, summary.data_rows, summary.subjects, summary.codes, summary.passed());
-    for err in summary.errors { eprintln!("ERROR: {err}"); }
+    for err in &summary.errors { eprintln!("ERROR: {err}"); }
+    if !summary.passed() {
+        anyhow::bail!("MEDS validation failed with {} error(s)", summary.errors.len());
+    }
     Ok(())
 }
 
 fn benchmark_vortex(args: BenchmarkVortexArgs) -> anyhow::Result<()> {
     let out = args.out.unwrap_or_else(|| PathBuf::from("omop2meds_vortex_bench_cache"));
     let vocab_schema = args.vocab_schema.unwrap_or_else(|| args.event_schema.clone());
+    let parquet = ParquetWriteSettings {
+        compression: omop2meds_core::parse_compression("zstd")?,
+        row_group_size: 131_072,
+    };
     let manifest = refresh_duckdb_cache(&CacheOptions {
         duckdb_path: args.duckdb,
         event_schema: args.event_schema,
@@ -336,7 +435,48 @@ fn benchmark_vortex(args: BenchmarkVortexArgs) -> anyhow::Result<()> {
         threads: args.threads,
         partitions: args.partitions,
         require_vortex_sidecars: false,
+        parquet,
+        batch_size: 65_536,
     })?;
+    let cached = CachedOmopSource::open(&out)?;
+    let table = omop2meds_core::OmopTable::ConditionOccurrence;
+    let start = Instant::now();
+    let rows = cached.row_count(table)?;
+    cached.for_each_table_batch(table, &omop2meds_cache::cache_columns_for_table(table), None, &mut |_| Ok(()))?;
+    let elapsed = start.elapsed();
     println!("wrote Vortex benchmark cache to {} ({} tables)", out.display(), manifest.tables.len());
+    println!("parquet_shadow_read table={} rows={} elapsed_ms={}", table.name(), rows, elapsed.as_millis());
+    Ok(())
+}
+
+fn warn_if_temporal_split_outside_visits(duck: &DuckDbSource, cfg: &ConvertConfig) -> anyhow::Result<()> {
+    if !matches!(cfg.split.strategy, SplitStrategy::TemporalLastVisit) { return Ok(()); }
+    let Some(tuning) = cfg.split.temporal_tuning_start else { return Ok(()); };
+    let Some(held) = cfg.split.temporal_held_out_start else { return Ok(()); };
+    if !duck.table_exists(omop2meds_core::OmopTable::VisitOccurrence)? { return Ok(()); }
+    let sql = format!(
+        "SELECT MIN(visit_start_date), MAX(visit_start_date) FROM {}",
+        duck.qualified_table(omop2meds_core::OmopTable::VisitOccurrence)
+    );
+    let batches = duck.query_batches(&sql)?;
+    for batch in batches {
+        if batch.num_rows() == 0 { continue; }
+        let min = batch.column(0).as_any().downcast_ref::<arrow::array::Date32Array>();
+        let max = batch.column(1).as_any().downcast_ref::<arrow::array::Date32Array>();
+        if let (Some(min), Some(max)) = (min, max) {
+            if min.is_null(0) || max.is_null(0) { continue; }
+            let min_date = chrono::NaiveDate::from_num_days_from_ce_opt(min.value(0) + 719163).unwrap_or(tuning);
+            let max_date = chrono::NaiveDate::from_num_days_from_ce_opt(max.value(0) + 719163).unwrap_or(held);
+            if tuning < min_date || held > max_date {
+                warn!(
+                    ?min_date,
+                    ?max_date,
+                    ?tuning,
+                    ?held,
+                    "temporal split boundaries fall outside observed visit_start_date range"
+                );
+            }
+        }
+    }
     Ok(())
 }
