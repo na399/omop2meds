@@ -26,6 +26,8 @@ pub struct SourceConfig {
     pub event_schema: String,
     #[serde(default = "default_schema")]
     pub vocab_schema: String,
+    #[serde(default)]
+    pub table_prefix: String,
 }
 
 fn default_schema() -> String { "main".to_string() }
@@ -78,6 +80,8 @@ pub struct SplitConfig {
     pub temporal_held_out_start: Option<NaiveDate>,
     #[serde(default)]
     pub missing_last_visit_policy: MissingLastVisitPolicy,
+    #[serde(default)]
+    pub subject_splits: Option<PathBuf>,
 }
 
 fn default_train_ratio() -> f64 { 0.70 }
@@ -180,6 +184,7 @@ impl Default for SplitConfig {
             temporal_tuning_start: None,
             temporal_held_out_start: None,
             missing_last_visit_policy: MissingLastVisitPolicy::Train,
+            subject_splits: None,
         }
     }
 }
@@ -211,7 +216,11 @@ impl ConvertConfig {
         if self.split.train_ratio < 0.0 || self.split.tuning_ratio < 0.0 || self.split.held_out_ratio < 0.0 {
             return Err(Omop2MedsError::InvalidSplitRatios.into());
         }
-        if matches!(self.split.strategy, SplitStrategy::Random) {
+        if self.split.subject_splits.is_some() {
+            if !matches!(self.split.strategy, SplitStrategy::Random) {
+                return Err(anyhow::anyhow!("split.subject_splits cannot be combined with a temporal split strategy"));
+            }
+        } else if matches!(self.split.strategy, SplitStrategy::Random) {
             if sum <= 0.0 || (sum - 1.0).abs() > 0.0000001 {
                 return Err(Omop2MedsError::InvalidSplitRatios.into());
             }
@@ -220,6 +229,9 @@ impl ConvertConfig {
         }
         if self.cache.dir.is_some() && self.cache.partitions == 0 {
             return Err(anyhow::anyhow!("cache.partitions must be > 0"));
+        }
+        if self.cache.dir.is_some() && !self.source.table_prefix.is_empty() {
+            return Err(anyhow::anyhow!("prefixed source tables are not yet supported by the cache path"));
         }
         if matches!(self.split.strategy, SplitStrategy::TemporalLastVisit) {
             let tuning = self.split.temporal_tuning_start.ok_or_else(|| anyhow::anyhow!("temporal_tuning_start is required for temporal split"))?;

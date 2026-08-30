@@ -15,6 +15,7 @@ fn smoke_convert_minimal_fixture() {
     let sql = std::fs::read_to_string(&sql_path).expect("read minimal fixture sql");
     let conn = Connection::open(&duckdb_path).expect("open duckdb");
     conn.execute_batch(&sql).expect("load minimal fixture");
+    drop(conn);
 
     let bin = env!("CARGO_BIN_EXE_omop2meds");
     let status = Command::new(bin)
@@ -66,4 +67,78 @@ fn validate_fails_for_missing_dataset() {
         .status()
         .expect("run validate");
     assert!(!status.success(), "validate should fail for empty directory");
+}
+
+#[test]
+fn converts_prefixed_read_only_source_with_frozen_subject_splits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sql_path = repo_root.join("scripts/minimal_omop_duckdb.sql");
+    let duckdb_path = dir.path().join("prefixed.duckdb");
+    let splits_path = dir.path().join("subject_splits.parquet");
+    let out_dir = dir.path().join("meds");
+
+    let sql = std::fs::read_to_string(&sql_path).expect("read minimal fixture sql");
+    let conn = Connection::open(&duckdb_path).expect("open duckdb");
+    conn.execute_batch(&sql).expect("load minimal fixture");
+    conn.execute_batch(
+        "ALTER TABLE cdm.person RENAME TO cdm_person;
+         ALTER TABLE cdm.visit_occurrence RENAME TO cdm_visit_occurrence;
+         ALTER TABLE cdm.condition_occurrence RENAME TO cdm_condition_occurrence;
+         ALTER TABLE cdm.measurement RENAME TO cdm_measurement;
+         ALTER TABLE vocab.concept RENAME TO cdm_concept;
+         ALTER TABLE vocab.concept_relationship RENAME TO cdm_concept_relationship;
+         ALTER TABLE vocab.vocabulary RENAME TO cdm_vocabulary;",
+    )
+    .expect("prefix fixture tables");
+    let escaped_splits = splits_path.to_string_lossy().replace('\'', "''");
+    conn.execute_batch(&format!(
+        "COPY (SELECT 1001::BIGINT AS person_id, 'test'::VARCHAR AS split)
+         TO '{escaped_splits}' (FORMAT PARQUET)"
+    ))
+    .expect("write frozen split manifest");
+    drop(conn);
+
+    let bin = env!("CARGO_BIN_EXE_omop2meds");
+    let status = Command::new(bin)
+        .args([
+            "convert-duckdb",
+            "--duckdb",
+            duckdb_path.to_str().unwrap(),
+            "--event-schema",
+            "cdm",
+            "--vocab-schema",
+            "vocab",
+            "--table-prefix",
+            "cdm_",
+            "--subject-splits",
+            splits_path.to_str().unwrap(),
+            "--dataset-name",
+            "prefixed",
+            "--dataset-version",
+            "smoke",
+            "--out",
+            out_dir.to_str().unwrap(),
+            "--buckets",
+            "4",
+            "--threads",
+            "2",
+        ])
+        .status()
+        .expect("run prefixed frozen-split conversion");
+    assert!(status.success(), "prefixed frozen-split conversion failed");
+
+    let metadata = Connection::open_in_memory().expect("metadata connection");
+    let escaped_output = out_dir
+        .join("metadata/subject_splits.parquet")
+        .to_string_lossy()
+        .replace('\'', "''");
+    let split: String = metadata
+        .query_row(
+            &format!("SELECT split FROM read_parquet('{escaped_output}') WHERE subject_id = 1001"),
+            [],
+            |row| row.get(0),
+        )
+        .expect("read emitted split");
+    assert_eq!(split, "held_out");
 }

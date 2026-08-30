@@ -13,3 +13,6 @@ ahash.workspace = true
 duckdb.workspace = true
 arrow.workspace = true
 omop2meds-core = { path = "../omop2meds-core" }
+
+[dev-dependencies]
+tempfile.workspace = true

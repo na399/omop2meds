@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use arrow::record_batch::RecordBatch;
-use duckdb::{Connection, OptionalExt};
+use duckdb::{AccessMode, Config, Connection, OptionalExt};
 use omop2meds_core::{ColumnSpec, Omop2MedsError, OmopTable, SchemaRole, OmopBatchSource};
 use tracing::debug;
 
@@ -10,12 +10,28 @@ pub struct DuckDbSource {
     conn: Connection,
     pub event_schema: String,
     pub vocab_schema: String,
+    pub table_prefix: String,
 }
 
 impl DuckDbSource {
     pub fn open(path: impl AsRef<Path>, event_schema: impl Into<String>, vocab_schema: impl Into<String>) -> anyhow::Result<Self> {
-        let conn = Connection::open(path)?;
-        Ok(Self { conn, event_schema: event_schema.into(), vocab_schema: vocab_schema.into() })
+        Self::open_with_prefix(path, event_schema, vocab_schema, "")
+    }
+
+    pub fn open_with_prefix(
+        path: impl AsRef<Path>,
+        event_schema: impl Into<String>,
+        vocab_schema: impl Into<String>,
+        table_prefix: impl Into<String>,
+    ) -> anyhow::Result<Self> {
+        let config = Config::default().access_mode(AccessMode::ReadOnly)?;
+        let conn = Connection::open_with_flags(path, config)?;
+        Ok(Self {
+            conn,
+            event_schema: event_schema.into(),
+            vocab_schema: vocab_schema.into(),
+            table_prefix: table_prefix.into(),
+        })
     }
 
     pub fn schema_for_role(&self, role: SchemaRole) -> &str {
@@ -30,13 +46,18 @@ impl DuckDbSource {
     }
 
     pub fn qualified_table(&self, table: OmopTable) -> String {
-        format!("{}.{}", quote_ident(self.schema_for_table(table)), quote_ident(table.name()))
+        format!(
+            "{}.{}",
+            quote_ident(self.schema_for_table(table)),
+            quote_ident(&format!("{}{}", self.table_prefix, table.name())),
+        )
     }
 
     pub fn table_exists(&self, table: OmopTable) -> anyhow::Result<bool> {
         let schema = self.schema_for_table(table);
         let sql = "SELECT 1 FROM information_schema.tables WHERE table_schema = ?1 AND table_name = ?2 LIMIT 1";
-        let exists: Option<i32> = self.conn.query_row(sql, [schema, table.name()], |row| row.get(0)).optional()?;
+        let table_name = format!("{}{}", self.table_prefix, table.name());
+        let exists: Option<i32> = self.conn.query_row(sql, [schema, &table_name], |row| row.get(0)).optional()?;
         Ok(exists.is_some())
     }
 
@@ -48,8 +69,9 @@ impl DuckDbSource {
 
     pub fn table_columns(&self, table: OmopTable) -> anyhow::Result<HashSet<String>> {
         let schema = self.schema_for_table(table);
+        let table_name = format!("{}{}", self.table_prefix, table.name());
         let mut stmt = self.conn.prepare("SELECT column_name FROM information_schema.columns WHERE table_schema = ?1 AND table_name = ?2")?;
-        let rows = stmt.query_map([schema, table.name()], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map([schema, &table_name], |row| row.get::<_, String>(0))?;
         let mut cols = HashSet::new();
         for row in rows {
             cols.insert(row?);
@@ -165,5 +187,25 @@ impl OmopBatchSource for DuckDbSource {
     ) -> anyhow::Result<u64> {
         let sql = self.projection_sql_with_filter(table, columns, filter)?;
         self.for_each_batch(&sql, |batch| f(batch))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DuckDbSource;
+    use duckdb::Connection;
+
+    #[test]
+    fn source_connection_is_read_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("source.duckdb");
+        let connection = Connection::open(&path).expect("create source");
+        connection
+            .execute_batch("CREATE TABLE person(person_id BIGINT)")
+            .expect("create fixture");
+        drop(connection);
+
+        let source = DuckDbSource::open(&path, "main", "main").expect("open source");
+        assert!(source.conn.execute_batch("CREATE TABLE forbidden(value BIGINT)").is_err());
     }
 }

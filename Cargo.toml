@@ -16,7 +16,7 @@ edition = "2021"
 version = "1.0.0-alpha.2"
 license = "Apache-2.0"
 authors = ["omop2meds contributors"]
-rust-version = "1.80"
+rust-version = "1.91.1"
 repository = "https://github.com/unc/omop2meds"
 
 [workspace.dependencies]

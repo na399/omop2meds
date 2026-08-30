@@ -14,6 +14,7 @@ mod tests {
                 duckdb_path: "test.duckdb".into(),
                 event_schema: "main".into(),
                 vocab_schema: "main".into(),
+                table_prefix: String::new(),
             },
             conversion: Default::default(),
             split: Default::default(),

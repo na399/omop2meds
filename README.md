@@ -33,6 +33,28 @@ omop2meds convert-duckdb \
 omop2meds validate --meds /data/MEDS_cohort --strict
 ```
 
+For a campaign with an already frozen person split, stream the source DuckDB
+read-only and provide the authoritative Parquet manifest directly. The manifest
+must contain exactly one row per OMOP person, with `person_id` (or `subject_id`)
+and `split`; `val`/`validation` map to MEDS `tuning`, and `test` maps to
+`held_out`. Missing, extra, duplicate, null, or unknown entries fail closed.
+
+```bash
+omop2meds convert-duckdb \
+  --duckdb /data/omop.duckdb \
+  --event-schema main \
+  --vocab-schema main \
+  --table-prefix cdm_ \
+  --subject-splits /run/locked_person_split.parquet \
+  --dataset-name locked_campaign \
+  --dataset-version 1 \
+  --out /data/MEDS_locked_campaign \
+  --threads 32
+```
+
+The prefixed-table direct-streaming path intentionally rejects `--cache-dir`
+until cache manifests include the same prefix identity.
+
 For a two-step workflow (build cache, then convert), see [docs/CACHE.md](docs/CACHE.md).
 
 ## Output layout

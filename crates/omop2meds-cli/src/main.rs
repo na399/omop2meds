@@ -36,12 +36,14 @@ struct ConvertDuckdbArgs {
     #[arg(long)] duckdb: Option<PathBuf>,
     #[arg(long, default_value = "main")] event_schema: String,
     #[arg(long)] vocab_schema: Option<String>,
+    #[arg(long, default_value = "")] table_prefix: String,
     #[arg(long)] dataset_name: Option<String>,
     #[arg(long)] dataset_version: Option<String>,
     #[arg(long, default_value = "5.4")] omop_version: String,
     #[arg(long)] out: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "mapped-with-source-fallback")] concept_mode: ConceptModeArg,
     #[arg(long, value_enum, default_value = "random")] split_strategy: SplitStrategyArg,
+    #[arg(long)] subject_splits: Option<PathBuf>,
     #[arg(long)] temporal_tuning_start: Option<chrono::NaiveDate>,
     #[arg(long)] temporal_held_out_start: Option<chrono::NaiveDate>,
     #[arg(long, default_value_t = 0.70)] train_ratio: f64,
@@ -168,7 +170,12 @@ fn build_cfg_from_cli(args: &ConvertDuckdbArgs) -> anyhow::Result<ConvertConfig>
     let vocab_schema = args.vocab_schema.clone().unwrap_or_else(|| args.event_schema.clone());
     Ok(ConvertConfig {
         project: ProjectConfig { dataset_name, dataset_version, omop_version: args.omop_version.clone(), meds_version: "0.3.3".to_string() },
-        source: SourceConfig { duckdb_path: duckdb, event_schema: args.event_schema.clone(), vocab_schema },
+        source: SourceConfig {
+            duckdb_path: duckdb,
+            event_schema: args.event_schema.clone(),
+            vocab_schema,
+            table_prefix: args.table_prefix.clone(),
+        },
         conversion: ConversionConfig {
             concept_mode: args.concept_mode.clone().into(),
             num_buckets: args.buckets,
@@ -186,6 +193,7 @@ fn build_cfg_from_cli(args: &ConvertDuckdbArgs) -> anyhow::Result<ConvertConfig>
             temporal_tuning_start: args.temporal_tuning_start,
             temporal_held_out_start: args.temporal_held_out_start,
             missing_last_visit_policy: args.missing_last_visit_policy.clone().into(),
+            subject_splits: args.subject_splits.clone(),
         },
         cache: CacheConfig {
             dir: args.cache_dir.clone(),
@@ -205,6 +213,8 @@ fn apply_cli_overrides(cfg: &mut ConvertConfig, args: &ConvertDuckdbArgs) {
     if let Some(duckdb) = &args.duckdb { cfg.source.duckdb_path = duckdb.clone(); }
     if let Some(out) = &args.out { cfg.output.path = out.clone(); }
     if let Some(cache_dir) = &args.cache_dir { cfg.cache.dir = Some(cache_dir.clone()); }
+    if !args.table_prefix.is_empty() { cfg.source.table_prefix = args.table_prefix.clone(); }
+    if let Some(subject_splits) = &args.subject_splits { cfg.split.subject_splits = Some(subject_splits.clone()); }
     if args.config.is_none() { return; }
     if let Some(vocab_schema) = &args.vocab_schema { cfg.source.vocab_schema = vocab_schema.clone(); }
     if let Some(dataset_name) = &args.dataset_name { cfg.project.dataset_name = dataset_name.clone(); }
@@ -240,7 +250,12 @@ fn convert_duckdb(args: ConvertDuckdbArgs) -> anyhow::Result<()> {
     let work_dir = cfg.output.path.join(".omop2meds_work");
     fs::create_dir_all(&work_dir)?;
 
-    let duck = DuckDbSource::open(&cfg.source.duckdb_path, &cfg.source.event_schema, &cfg.source.vocab_schema)?;
+    let duck = DuckDbSource::open_with_prefix(
+        &cfg.source.duckdb_path,
+        &cfg.source.event_schema,
+        &cfg.source.vocab_schema,
+        &cfg.source.table_prefix,
+    )?;
     for line in duck.inspect_v1()? { info!(%line); }
     warn_if_temporal_split_outside_visits(&duck, &cfg)?;
 
