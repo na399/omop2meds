@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-
+use ahash::AHashMap;
 use omop2meds_core::ConversionReport;
 use serde::{Deserialize, Serialize};
 
@@ -21,27 +20,37 @@ pub struct CodeMetadataRow {
 
 #[derive(Debug, Default, Clone)]
 pub struct CodeMetadataBuilder {
-    rows: BTreeMap<String, CodeMetadataRow>,
+    rows: AHashMap<String, CodeMetadataRow>,
 }
 
 impl CodeMetadataBuilder {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-    pub fn observe_synthetic(&mut self, code: impl Into<String>, description: impl Into<String>, report: &mut ConversionReport) {
+    pub fn observe_synthetic(
+        &mut self,
+        code: impl Into<String>,
+        description: impl Into<String>,
+        report: &mut ConversionReport,
+    ) {
         let code = code.into();
         if !self.rows.contains_key(&code) {
-            self.rows.insert(code.clone(), CodeMetadataRow {
-                code,
-                description: Some(description.into()),
-                parent_codes: Vec::new(),
-                concept_id: None,
-                vocabulary_id: None,
-                concept_code: None,
-                domain_id: None,
-                concept_class_id: None,
-                standard_concept: None,
-                invalid_reason: None,
-            });
+            self.rows.insert(
+                code.clone(),
+                CodeMetadataRow {
+                    code,
+                    description: Some(description.into()),
+                    parent_codes: Vec::new(),
+                    concept_id: None,
+                    vocabulary_id: None,
+                    concept_code: None,
+                    domain_id: None,
+                    concept_class_id: None,
+                    standard_concept: None,
+                    invalid_reason: None,
+                },
+            );
             report.concepts.synthetic += 1;
         }
     }
@@ -50,30 +59,51 @@ impl CodeMetadataBuilder {
         self.observe_resolved_with_code(resolved, resolved.code.clone(), None, resolver);
     }
 
-    pub fn observe_variant(&mut self, resolved: &ResolvedConcept, code: impl Into<String>, description_suffix: &str, resolver: &ConceptResolver) {
+    pub fn observe_variant(
+        &mut self,
+        resolved: &ResolvedConcept,
+        code: impl Into<String>,
+        description_suffix: &str,
+        resolver: &ConceptResolver,
+    ) {
         self.observe_resolved_with_code(resolved, code.into(), Some(description_suffix), resolver);
     }
 
-    fn observe_resolved_with_code(&mut self, resolved: &ResolvedConcept, code: String, suffix: Option<&str>, resolver: &ConceptResolver) {
-        if self.rows.contains_key(&code) { return; }
+    fn observe_resolved_with_code(
+        &mut self,
+        resolved: &ResolvedConcept,
+        code: String,
+        suffix: Option<&str>,
+        resolver: &ConceptResolver,
+    ) {
+        if self.rows.contains_key(&code) {
+            return;
+        }
         let mut description = resolved.info.concept_name.to_string();
         if let Some(suffix) = suffix {
             description.push_str(" [");
             description.push_str(suffix);
             description.push(']');
         }
-        self.rows.insert(code.clone(), CodeMetadataRow {
-            code,
-            description: Some(description),
-            parent_codes: resolver.parent_codes(resolved.concept_id),
-            concept_id: Some(resolved.concept_id),
-            vocabulary_id: Some(resolved.info.vocabulary_id.to_string()),
-            concept_code: Some(resolved.info.concept_code.to_string()),
-            domain_id: Some(resolved.info.domain_id.to_string()),
-            concept_class_id: Some(resolved.info.concept_class_id.to_string()),
-            standard_concept: resolved.info.standard_concept.as_ref().map(|x| x.to_string()),
-            invalid_reason: resolved.info.invalid_reason.as_ref().map(|x| x.to_string()),
-        });
+        self.rows.insert(
+            code.clone(),
+            CodeMetadataRow {
+                code,
+                description: Some(description),
+                parent_codes: resolver.parent_codes(resolved.concept_id),
+                concept_id: Some(resolved.concept_id),
+                vocabulary_id: Some(resolved.info.vocabulary_id.to_string()),
+                concept_code: Some(resolved.info.concept_code.to_string()),
+                domain_id: Some(resolved.info.domain_id.to_string()),
+                concept_class_id: Some(resolved.info.concept_class_id.to_string()),
+                standard_concept: resolved
+                    .info
+                    .standard_concept
+                    .as_ref()
+                    .map(|x| x.to_string()),
+                invalid_reason: resolved.info.invalid_reason.as_ref().map(|x| x.to_string()),
+            },
+        );
     }
 
     pub fn merge(&mut self, other: CodeMetadataBuilder) {
@@ -83,8 +113,12 @@ impl CodeMetadataBuilder {
     }
 
     pub fn rows(&self) -> Vec<CodeMetadataRow> {
-        self.rows.values().cloned().collect()
+        let mut rows = self.rows.values().cloned().collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.code.cmp(&b.code));
+        rows
     }
 
-    pub fn len(&self) -> usize { self.rows.len() }
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
 }

@@ -6,9 +6,12 @@ meds_version = "0.3.3"
 
 [source]
 # Set OMOP2MEDS_SYNPUF_DUCKDB or edit this path before running.
-duckdb_path = "/Users/na399/GitHub/synpuf.duckdb"
+duckdb_path = "data/synpuf.duckdb"
 event_schema = "main"
 vocab_schema = "main"
+# Prefer the CLI --duckdb-encryption-key-env flag for encrypted sources.
+# duckdb_encryption_key = "replace-with-local-key"
+# duckdb_attach_alias = "encrypted"
 
 [conversion]
 concept_mode = "mapped-with-source-fallback"
@@ -27,10 +30,8 @@ missing_last_visit_policy = "train"
 [cache]
 dir = "output/synpuf_omop_cache"
 rebuild = false
-format = "vortex"
 partitions = 512
 reuse_concept_index = true
-require_vortex_sidecars = false
 
 [output]
 path = "output/MEDS_synpuf"

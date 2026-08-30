@@ -5,9 +5,12 @@ omop_version = "5.4"
 meds_version = "0.3.3"
 
 [source]
-duckdb_path = "/data/omop.duckdb"
+duckdb_path = "data/omop.duckdb"
 event_schema = "cdm"
 vocab_schema = "vocab"
+# Prefer the CLI --duckdb-encryption-key-env flag for encrypted sources.
+# duckdb_encryption_key = "replace-with-local-key"
+# duckdb_attach_alias = "encrypted"
 
 [conversion]
 concept_mode = "mapped-with-source-fallback"
@@ -23,15 +26,13 @@ temporal_held_out_start = "2025-01-01"
 missing_last_visit_policy = "train"
 
 [cache]
-dir = "/data/omop2meds_cache"
+dir = "output/omop2meds_cache"
 rebuild = true
-format = "vortex"
 partitions = 512
 reuse_concept_index = true
-require_vortex_sidecars = false
 
 [output]
-path = "/data/MEDS_cohort"
+path = "output/MEDS_cohort"
 overwrite = true
 compression = "zstd"
 row_group_size = 131072

@@ -4,7 +4,7 @@
 
 - DuckDB input with separate event/vocab schemas
 - Direct DuckDB streaming (no cache) or partitioned local cache
-- Parquet and Vortex cache formats (Vortex = Parquet shadows + optional sidecars)
+- Parquet cache format
 - Derived concept index cache (`--reuse-concept-index`)
 - Random and temporal last-visit subject splits
 - Structured OMOP eventizers (person, visits, conditions, drugs, procedures, measurements, observations, devices, death, observation periods)
@@ -16,7 +16,7 @@
 - Era tables (`condition_era`, `drug_era`, `dose_era`, etc.)
 - Notes / `note_nlp`
 - MSSQL and ClickHouse sources
-- Direct Vortex-Rust cached table reader (converter reads Parquet shadows)
+- Non-Parquet cache formats
 - Python bindings
 
 ## Direct vs cached conversion

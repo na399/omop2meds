@@ -6,7 +6,11 @@ pub enum Omop2MedsError {
     MissingRequiredTable { schema: String, table: String },
 
     #[error("missing required column {schema}.{table}.{column}")]
-    MissingRequiredColumn { schema: String, table: String, column: String },
+    MissingRequiredColumn {
+        schema: String,
+        table: String,
+        column: String,
+    },
 
     #[error("invalid split ratios: train + tuning + held_out must be <= 1.0 and positive")]
     InvalidSplitRatios,

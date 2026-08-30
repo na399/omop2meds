@@ -1,6 +1,6 @@
 -- Minimal OMOP-like DuckDB fixture for manual smoke testing.
 -- Usage:
---   duckdb /tmp/minimal_omop.duckdb < scripts/minimal_omop_duckdb.sql
+--   duckdb temp/minimal_omop.duckdb < scripts/minimal_omop_duckdb.sql
 
 CREATE SCHEMA IF NOT EXISTS cdm;
 CREATE SCHEMA IF NOT EXISTS vocab;

@@ -58,13 +58,26 @@ impl OmopTable {
 
     pub fn role(self) -> SchemaRole {
         match self {
-            OmopTable::Concept | OmopTable::ConceptRelationship | OmopTable::Vocabulary | OmopTable::Domain | OmopTable::ConceptClass | OmopTable::Relationship | OmopTable::ConceptAncestor | OmopTable::DrugStrength => SchemaRole::Vocab,
+            OmopTable::Concept
+            | OmopTable::ConceptRelationship
+            | OmopTable::Vocabulary
+            | OmopTable::Domain
+            | OmopTable::ConceptClass
+            | OmopTable::Relationship
+            | OmopTable::ConceptAncestor
+            | OmopTable::DrugStrength => SchemaRole::Vocab,
             _ => SchemaRole::Event,
         }
     }
 
     pub fn required_v01(self) -> bool {
-        matches!(self, OmopTable::Person | OmopTable::VisitOccurrence | OmopTable::Concept | OmopTable::ConceptRelationship)
+        matches!(
+            self,
+            OmopTable::Person
+                | OmopTable::VisitOccurrence
+                | OmopTable::Concept
+                | OmopTable::ConceptRelationship
+        )
     }
 }
 
@@ -75,10 +88,19 @@ pub struct ColumnSpec {
 }
 
 impl ColumnSpec {
-    pub const fn required(name: &'static str) -> Self { Self { name, required: true } }
-    pub const fn optional(name: &'static str) -> Self { Self { name, required: false } }
+    pub const fn required(name: &'static str) -> Self {
+        Self {
+            name,
+            required: true,
+        }
+    }
+    pub const fn optional(name: &'static str) -> Self {
+        Self {
+            name,
+            required: false,
+        }
+    }
 }
-
 
 pub const V01_CACHE_TABLES: &[OmopTable] = &[
     OmopTable::Person,

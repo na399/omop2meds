@@ -3,35 +3,84 @@ use std::path::Path;
 
 use arrow::record_batch::RecordBatch;
 use duckdb::{AccessMode, Config, Connection, OptionalExt};
-use omop2meds_core::{ColumnSpec, Omop2MedsError, OmopTable, SchemaRole, OmopBatchSource};
+use omop2meds_core::{ColumnSpec, Omop2MedsError, OmopBatchSource, OmopTable, SchemaRole};
 use tracing::debug;
+
+#[derive(Debug, Clone)]
+pub struct DuckDbOpenOptions {
+    pub encryption_key: Option<String>,
+    pub attach_alias: String,
+    pub table_prefix: String,
+}
+
+impl Default for DuckDbOpenOptions {
+    fn default() -> Self {
+        Self {
+            encryption_key: None,
+            attach_alias: "encrypted".to_string(),
+            table_prefix: String::new(),
+        }
+    }
+}
 
 pub struct DuckDbSource {
     conn: Connection,
+    catalog: Option<String>,
     pub event_schema: String,
     pub vocab_schema: String,
     pub table_prefix: String,
 }
 
 impl DuckDbSource {
-    pub fn open(path: impl AsRef<Path>, event_schema: impl Into<String>, vocab_schema: impl Into<String>) -> anyhow::Result<Self> {
-        Self::open_with_prefix(path, event_schema, vocab_schema, "")
-    }
-
-    pub fn open_with_prefix(
+    pub fn open(
         path: impl AsRef<Path>,
         event_schema: impl Into<String>,
         vocab_schema: impl Into<String>,
-        table_prefix: impl Into<String>,
     ) -> anyhow::Result<Self> {
-        let config = Config::default().access_mode(AccessMode::ReadOnly)?;
-        let conn = Connection::open_with_flags(path, config)?;
-        Ok(Self {
-            conn,
-            event_schema: event_schema.into(),
-            vocab_schema: vocab_schema.into(),
-            table_prefix: table_prefix.into(),
-        })
+        Self::open_with_options(
+            path,
+            event_schema,
+            vocab_schema,
+            DuckDbOpenOptions::default(),
+        )
+    }
+
+    pub fn open_with_options(
+        path: impl AsRef<Path>,
+        event_schema: impl Into<String>,
+        vocab_schema: impl Into<String>,
+        options: DuckDbOpenOptions,
+    ) -> anyhow::Result<Self> {
+        let event_schema = event_schema.into();
+        let vocab_schema = vocab_schema.into();
+        if let Some(key) = options.encryption_key.as_deref() {
+            let conn = Connection::open_in_memory()?;
+            let path = path.as_ref().to_string_lossy();
+            let sql = format!(
+                "ATTACH {} AS {} (ENCRYPTION_KEY {}, READ_ONLY)",
+                quote_string_literal(&path),
+                quote_ident(&options.attach_alias),
+                quote_string_literal(key),
+            );
+            conn.execute_batch(&sql)?;
+            Ok(Self {
+                conn,
+                catalog: Some(options.attach_alias),
+                event_schema,
+                vocab_schema,
+                table_prefix: options.table_prefix,
+            })
+        } else {
+            let config = Config::default().access_mode(AccessMode::ReadOnly)?;
+            let conn = Connection::open_with_flags(path, config)?;
+            Ok(Self {
+                conn,
+                catalog: None,
+                event_schema,
+                vocab_schema,
+                table_prefix: options.table_prefix,
+            })
+        }
     }
 
     pub fn schema_for_role(&self, role: SchemaRole) -> &str {
@@ -46,18 +95,39 @@ impl DuckDbSource {
     }
 
     pub fn qualified_table(&self, table: OmopTable) -> String {
-        format!(
-            "{}.{}",
-            quote_ident(self.schema_for_table(table)),
-            quote_ident(&format!("{}{}", self.table_prefix, table.name())),
-        )
+        let table_name = format!("{}{}", self.table_prefix, table.name());
+        if let Some(catalog) = &self.catalog {
+            format!(
+                "{}.{}.{}",
+                quote_ident(catalog),
+                quote_ident(self.schema_for_table(table)),
+                quote_ident(&table_name)
+            )
+        } else {
+            format!(
+                "{}.{}",
+                quote_ident(self.schema_for_table(table)),
+                quote_ident(&table_name)
+            )
+        }
     }
 
     pub fn table_exists(&self, table: OmopTable) -> anyhow::Result<bool> {
         let schema = self.schema_for_table(table);
-        let sql = "SELECT 1 FROM information_schema.tables WHERE table_schema = ?1 AND table_name = ?2 LIMIT 1";
         let table_name = format!("{}{}", self.table_prefix, table.name());
-        let exists: Option<i32> = self.conn.query_row(sql, [schema, &table_name], |row| row.get(0)).optional()?;
+        let exists: Option<i32> = if let Some(catalog) = &self.catalog {
+            let sql = "SELECT 1 FROM information_schema.tables WHERE table_catalog = ?1 AND table_schema = ?2 AND table_name = ?3 LIMIT 1";
+            self.conn
+                .query_row(sql, [catalog.as_str(), schema, &table_name], |row| {
+                    row.get(0)
+                })
+                .optional()?
+        } else {
+            let sql = "SELECT 1 FROM information_schema.tables WHERE table_schema = ?1 AND table_name = ?2 LIMIT 1";
+            self.conn
+                .query_row(sql, [schema, &table_name], |row| row.get(0))
+                .optional()?
+        };
         Ok(exists.is_some())
     }
 
@@ -70,18 +140,32 @@ impl DuckDbSource {
     pub fn table_columns(&self, table: OmopTable) -> anyhow::Result<HashSet<String>> {
         let schema = self.schema_for_table(table);
         let table_name = format!("{}{}", self.table_prefix, table.name());
-        let mut stmt = self.conn.prepare("SELECT column_name FROM information_schema.columns WHERE table_schema = ?1 AND table_name = ?2")?;
-        let rows = stmt.query_map([schema, &table_name], |row| row.get::<_, String>(0))?;
         let mut cols = HashSet::new();
-        for row in rows {
-            cols.insert(row?);
+        if let Some(catalog) = &self.catalog {
+            let mut stmt = self.conn.prepare("SELECT column_name FROM information_schema.columns WHERE table_catalog = ?1 AND table_schema = ?2 AND table_name = ?3")?;
+            let rows = stmt.query_map([catalog.as_str(), schema, &table_name], |row| {
+                row.get::<_, String>(0)
+            })?;
+            for row in rows {
+                cols.insert(row?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare("SELECT column_name FROM information_schema.columns WHERE table_schema = ?1 AND table_name = ?2")?;
+            let rows = stmt.query_map([schema, &table_name], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                cols.insert(row?);
+            }
         }
         Ok(cols)
     }
 
     pub fn require_table(&self, table: OmopTable) -> anyhow::Result<()> {
         if !self.table_exists(table)? {
-            return Err(Omop2MedsError::MissingRequiredTable { schema: self.schema_for_table(table).to_string(), table: table.name().to_string() }.into());
+            return Err(Omop2MedsError::MissingRequiredTable {
+                schema: self.schema_for_table(table).to_string(),
+                table: table.name().to_string(),
+            }
+            .into());
         }
         Ok(())
     }
@@ -108,36 +192,68 @@ impl DuckDbSource {
             let exists = self.table_exists(table)?;
             if exists {
                 let count = self.row_count(table).unwrap_or(0);
-                lines.push(format!("{}.{:<24} rows={}", self.schema_for_table(table), table.name(), count));
+                lines.push(format!(
+                    "{}.{:<24} rows={}",
+                    self.schema_for_table(table),
+                    table.name(),
+                    count
+                ));
             } else {
-                lines.push(format!("{}.{:<24} missing{}", self.schema_for_table(table), table.name(), if table.required_v01() { " REQUIRED" } else { "" }));
+                lines.push(format!(
+                    "{}.{:<24} missing{}",
+                    self.schema_for_table(table),
+                    table.name(),
+                    if table.required_v01() {
+                        " REQUIRED"
+                    } else {
+                        ""
+                    }
+                ));
             }
         }
         Ok(lines)
     }
 
-    pub fn projection_sql(&self, table: OmopTable, columns: &[ColumnSpec]) -> anyhow::Result<String> {
+    pub fn projection_sql(
+        &self,
+        table: OmopTable,
+        columns: &[ColumnSpec],
+    ) -> anyhow::Result<String> {
         self.projection_sql_with_filter(table, columns, None)
     }
 
-    pub fn projection_sql_with_filter(&self, table: OmopTable, columns: &[ColumnSpec], filter: Option<&str>) -> anyhow::Result<String> {
+    pub fn projection_sql_with_filter(
+        &self,
+        table: OmopTable,
+        columns: &[ColumnSpec],
+        filter: Option<&str>,
+    ) -> anyhow::Result<String> {
         self.require_table(table)?;
         let existing = self.table_columns(table)?;
         let mut exprs = Vec::new();
         for c in columns {
             if existing.contains(c.name) {
-                exprs.push(format!("{} AS {}", quote_ident(c.name), quote_ident(c.name)));
+                exprs.push(format!(
+                    "{} AS {}",
+                    quote_ident(c.name),
+                    quote_ident(c.name)
+                ));
             } else if c.required {
                 return Err(Omop2MedsError::MissingRequiredColumn {
                     schema: self.schema_for_table(table).to_string(),
                     table: table.name().to_string(),
                     column: c.name.to_string(),
-                }.into());
+                }
+                .into());
             } else {
                 exprs.push(format!("NULL AS {}", quote_ident(c.name)));
             }
         }
-        let mut sql = format!("SELECT {} FROM {}", exprs.join(", "), self.qualified_table(table));
+        let mut sql = format!(
+            "SELECT {} FROM {}",
+            exprs.join(", "),
+            self.qualified_table(table)
+        );
         if let Some(filter) = filter {
             sql.push_str(" WHERE ");
             sql.push_str(filter);
@@ -162,38 +278,33 @@ impl DuckDbSource {
 
     pub fn query_batches(&self, sql: &str) -> anyhow::Result<Vec<RecordBatch>> {
         let mut out = Vec::new();
-        self.for_each_batch(sql, |b| { out.push(b); Ok(()) })?;
+        self.for_each_batch(sql, |b| {
+            out.push(b);
+            Ok(())
+        })?;
         Ok(out)
     }
-
 }
 
 pub fn quote_ident(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
-impl OmopBatchSource for DuckDbSource {
-    fn table_exists(&self, table: OmopTable) -> anyhow::Result<bool> { DuckDbSource::table_exists(self, table) }
-    fn require_table(&self, table: OmopTable) -> anyhow::Result<()> { DuckDbSource::require_table(self, table) }
-    fn row_count(&self, table: OmopTable) -> anyhow::Result<u64> { DuckDbSource::row_count(self, table) }
-    fn inspect_v1(&self) -> anyhow::Result<Vec<String>> { DuckDbSource::inspect_v01(self) }
-
-    fn for_each_table_batch(
-        &self,
-        table: OmopTable,
-        columns: &[ColumnSpec],
-        filter: Option<&str>,
-        f: &mut dyn FnMut(RecordBatch) -> anyhow::Result<()>,
-    ) -> anyhow::Result<u64> {
-        let sql = self.projection_sql_with_filter(table, columns, filter)?;
-        self.for_each_batch(&sql, |batch| f(batch))
-    }
+fn quote_string_literal(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DuckDbSource;
+    use super::{quote_ident, quote_string_literal, DuckDbSource};
     use duckdb::Connection;
+
+    #[test]
+    fn quotes_attach_sql_parts() {
+        assert_eq!(quote_ident("enc db"), "\"enc db\"");
+        assert_eq!(quote_ident("a\"b"), "\"a\"\"b\"");
+        assert_eq!(quote_string_literal("a'b"), "'a''b'");
+    }
 
     #[test]
     fn source_connection_is_read_only() {
@@ -206,6 +317,35 @@ mod tests {
         drop(connection);
 
         let source = DuckDbSource::open(&path, "main", "main").expect("open source");
-        assert!(source.conn.execute_batch("CREATE TABLE forbidden(value BIGINT)").is_err());
+        assert!(source
+            .conn
+            .execute_batch("CREATE TABLE forbidden(value BIGINT)")
+            .is_err());
+    }
+}
+
+impl OmopBatchSource for DuckDbSource {
+    fn table_exists(&self, table: OmopTable) -> anyhow::Result<bool> {
+        DuckDbSource::table_exists(self, table)
+    }
+    fn require_table(&self, table: OmopTable) -> anyhow::Result<()> {
+        DuckDbSource::require_table(self, table)
+    }
+    fn row_count(&self, table: OmopTable) -> anyhow::Result<u64> {
+        DuckDbSource::row_count(self, table)
+    }
+    fn inspect_v1(&self) -> anyhow::Result<Vec<String>> {
+        DuckDbSource::inspect_v01(self)
+    }
+
+    fn for_each_table_batch(
+        &self,
+        table: OmopTable,
+        columns: &[ColumnSpec],
+        filter: Option<&str>,
+        f: &mut dyn FnMut(RecordBatch) -> anyhow::Result<()>,
+    ) -> anyhow::Result<u64> {
+        let sql = self.projection_sql_with_filter(table, columns, filter)?;
+        self.for_each_batch(&sql, |batch| f(batch))
     }
 }

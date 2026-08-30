@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod tests {
-    use crate::{ConvertConfig, OutputConfig, ProjectConfig, SourceConfig, SplitStrategy, parse_compression};
+    use crate::{
+        parse_compression, ConvertConfig, OutputConfig, ProjectConfig, SourceConfig, SplitStrategy,
+    };
 
     fn test_cfg() -> ConvertConfig {
         ConvertConfig {
@@ -15,6 +17,8 @@ mod tests {
                 event_schema: "main".into(),
                 vocab_schema: "main".into(),
                 table_prefix: String::new(),
+                duckdb_encryption_key: None,
+                duckdb_attach_alias: "encrypted".into(),
             },
             conversion: Default::default(),
             split: Default::default(),
@@ -49,6 +53,13 @@ mod tests {
     fn rejects_zero_buckets() {
         let mut cfg = test_cfg();
         cfg.conversion.num_buckets = 0;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_empty_duckdb_encryption_key() {
+        let mut cfg = test_cfg();
+        cfg.source.duckdb_encryption_key = Some(String::new());
         assert!(cfg.validate().is_err());
     }
 

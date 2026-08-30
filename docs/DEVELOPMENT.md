@@ -18,46 +18,44 @@ cargo clippy --workspace -- -D warnings
 Load the minimal OMOP-like fixture:
 
 ```bash
-duckdb /tmp/minimal_omop.duckdb < scripts/minimal_omop_duckdb.sql
+duckdb temp/minimal_omop.duckdb < scripts/minimal_omop_duckdb.sql
 ```
 
 Direct DuckDB conversion:
 
 ```bash
 cargo run -p omop2meds -- convert-duckdb \
-  --duckdb /tmp/minimal_omop.duckdb \
+  --duckdb temp/minimal_omop.duckdb \
   --event-schema cdm \
   --vocab-schema vocab \
   --dataset-name minimal \
   --dataset-version demo \
-  --out /tmp/minimal_meds \
+  --out temp/minimal_meds \
   --split-strategy random \
   --overwrite
 
-cargo run -p omop2meds -- validate --meds /tmp/minimal_meds --strict
+cargo run -p omop2meds -- validate --meds temp/minimal_meds --strict
 ```
 
 Cached conversion:
 
 ```bash
 cargo run -p omop2meds -- cache-duckdb \
-  --duckdb /tmp/minimal_omop.duckdb \
+  --duckdb temp/minimal_omop.duckdb \
   --event-schema cdm \
   --vocab-schema vocab \
-  --cache-dir /tmp/minimal_omop_cache \
-  --format parquet \
+  --cache-dir temp/minimal_omop_cache \
   --partitions 4 \
   --overwrite
 
 cargo run -p omop2meds -- convert-duckdb \
-  --duckdb /tmp/minimal_omop.duckdb \
+  --duckdb temp/minimal_omop.duckdb \
   --event-schema cdm \
   --vocab-schema vocab \
   --dataset-name minimal \
   --dataset-version demo \
-  --out /tmp/minimal_meds_cached \
-  --cache-dir /tmp/minimal_omop_cache \
-  --cache-format parquet \
+  --out temp/minimal_meds_cached \
+  --cache-dir temp/minimal_omop_cache \
   --split-strategy random \
   --overwrite
 ```

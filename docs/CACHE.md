@@ -1,28 +1,27 @@
 # Cache
 
-The cache decouples DuckDB extraction from parallel Rust eventization. DuckDB connections are not shared across worker threads, so materializing tables into local files lets conversion fan out over cached shards instead of holding one long-running DuckDB cursor.
+The cache decouples DuckDB extraction from parallel Rust eventization. DuckDB connections are not shared across worker threads, so materializing tables into local Parquet files lets conversion fan out over cached shards instead of holding one long-running DuckDB cursor.
 
 ## Workflow
 
 ```text
 DuckDB OMOP tables
-  → cache-duckdb (--format parquet|vortex)
-  → CachedOmopSource
-  → convert-duckdb
-  → MEDS Parquet
+  -> cache-duckdb
+  -> CachedOmopSource
+  -> convert-duckdb
+  -> MEDS Parquet
 ```
 
 Event tables with `person_id` are partitioned by `hash(person_id)` into `--partitions` shards (default 128; 512 recommended for large cohorts).
 
-## Build cache
+## Build Cache
 
 ```bash
 omop2meds cache-duckdb \
-  --duckdb /data/omop.duckdb \
+  --duckdb data/omop.duckdb \
   --event-schema cdm \
   --vocab-schema vocab \
-  --cache-dir /data/omop_cache \
-  --format vortex \
+  --cache-dir output/omop_cache \
   --partitions 512 \
   --threads 32 \
   --overwrite
@@ -31,21 +30,20 @@ omop2meds cache-duckdb \
 Verify with:
 
 ```bash
-omop2meds inspect-cache --cache-dir /data/omop_cache
+omop2meds inspect-cache --cache-dir output/omop_cache
 ```
 
-Each event table should report non-zero `parquet_files`. With `--format vortex`, `vortex_files` should match when `vx` is installed.
+Each event table should report non-zero `parquet_files`.
 
-## Convert using cache
+## Convert Using Cache
 
 ```bash
 omop2meds convert-duckdb \
-  --duckdb /data/omop.duckdb \
+  --duckdb data/omop.duckdb \
   --event-schema cdm \
   --vocab-schema vocab \
-  --out /data/MEDS_cohort \
-  --cache-dir /data/omop_cache \
-  --cache-format vortex \
+  --out output/MEDS_cohort \
+  --cache-dir output/omop_cache \
   --reuse-concept-index \
   --overwrite
 ```
@@ -54,35 +52,31 @@ Providing `--cache-dir` enables cached conversion. If the cache is missing or `-
 
 On reruns, set `rebuild = false` in TOML or omit `--rebuild-cache` to reuse the existing cache. The manifest validates DuckDB fingerprint, schemas, and partition count before reuse.
 
-## Parquet vs Vortex format
+## Encrypted DuckDB Sources
 
-Both formats write **Parquet shadow shards** that the Rust converter reads. The difference is whether `.vortex` sidecars are also produced.
-
-| Format | Parquet shadows | Vortex sidecars | When to use |
-|---|---|---|---|
-| `parquet` | Yes | No | No `vx` CLI; fastest cache build |
-| `vortex` | Yes | Yes (via `vx convert`) | Benchmarking; future direct Vortex reads |
-
-### Installing `vx`
+For encrypted DuckDB files, pass the encryption key to any command that reads the source database:
 
 ```bash
-cargo install vortex-tui --locked
-vx convert --help
+omop2meds inspect-duckdb \
+  --duckdb data/encrypted.duckdb \
+  --duckdb-encryption-key-env OMOP2MEDS_DUCKDB_ENCRYPTION_KEY \
+  --duckdb-attach-alias encrypted \
+  --event-schema cdm \
+  --vocab-schema vocab
 ```
 
-If `vx` is not on `PATH`, set `OMOP2MEDS_VX_BIN=/path/to/vx`. Use `--require-vortex-sidecars` to fail hard if sidecar creation fails; otherwise missing sidecars fall back to Parquet shadows with a warning.
+The converter opens an in-memory DuckDB connection and attaches the file using:
 
-Parquet-only fallback:
-
-```bash
---cache-format parquet   # convert-duckdb
---format parquet         # cache-duckdb
+```sql
+ATTACH 'data/encrypted.duckdb' AS encrypted (ENCRYPTION_KEY '<key-from-env>', READ_ONLY);
 ```
 
-## Concept index cache
+In TOML config, use `source.duckdb_encryption_key` and optionally `source.duckdb_attach_alias`, or prefer `--duckdb-encryption-key-env` so the key is not stored in config. The key is not written to cache manifests.
+
+## Concept Index Cache
 
 With `--reuse-concept-index`, the derived `ConceptResolver` index is saved to `cache/indexes/concept_resolver.bin` and reused on subsequent conversions. The index includes a fingerprint (vocab schema, concept/relationship row counts) and is rebuilt automatically when mismatched.
 
-## Disk budgeting
+## Disk Budgeting
 
-Vortex cache retains both Parquet shadows and `.vortex` sidecars (~1.5–2× the Parquet-only footprint). For reference, a ~16 GB SynPUF database produced ~4 GB cache and ~500 MB MEDS output.
+The cache is Parquet-only. For reference, a ~16 GB SynPUF database produced ~4 GB cache and ~500 MB MEDS output.
