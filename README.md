@@ -73,7 +73,7 @@ MEDS_cohort/
   conversion_report.json
 ```
 
-MEDS version defaults to **0.3.3**. Compression defaults to **zstd**.
+MEDS version defaults to **0.4.1**. Compression defaults to **zstd**.
 
 ## Using with MEDS-Tab
 
@@ -82,6 +82,7 @@ The output is a MEDS 0.4 dataset that [MEDS-Tab](https://github.com/mmcdermott/M
 are the only static rows (null `time`), so MEDS-Tab's `static/present` features cannot carry facts
 recorded after the prediction time. Non-finite numeric values (NaN, infinities, or values beyond the
 float32 range of `numeric_value`) are written as missing, since MEDS-Tab rejects infinite values.
+`DECIMAL`/`NUMERIC` source columns (the usual OMOP type of `value_as_number`) are read as numbers.
 
 ```bash
 pip install -r scripts/medstab-requirements.txt  # meds-tab==0.7.5, Python 3.11-3.13

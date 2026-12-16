@@ -10,7 +10,7 @@ mod tests {
                 dataset_name: "test".into(),
                 dataset_version: "1".into(),
                 omop_version: "5.4".into(),
-                meds_version: "0.3.3".into(),
+                meds_version: "0.4.1".into(),
             },
             source: SourceConfig {
                 duckdb_path: "test.duckdb".into(),
@@ -87,6 +87,41 @@ mod tests {
             .map(|row| view.finite_f32("v", row))
             .collect();
         assert_eq!(got, vec![Some(140.0), None, None, None, None]);
+    }
+
+    #[test]
+    fn numeric_values_read_decimals_and_integers() {
+        use std::sync::Arc;
+
+        use arrow::array::{ArrayRef, Decimal128Array, Int16Array, UInt8Array};
+        use arrow::record_batch::RecordBatch;
+
+        use crate::arrow_ext::BatchView;
+
+        let decimal = Decimal128Array::from(vec![Some(140_125), Some(-5), None])
+            .with_precision_and_scale(18, 3)
+            .unwrap();
+        let columns: Vec<(&str, ArrayRef)> = vec![
+            ("decimal", Arc::new(decimal)),
+            (
+                "small",
+                Arc::new(Int16Array::from(vec![Some(-7), Some(0), None])),
+            ),
+            (
+                "tiny",
+                Arc::new(UInt8Array::from(vec![Some(200), None, Some(1)])),
+            ),
+        ];
+        let batch = RecordBatch::try_from_iter(columns).unwrap();
+        let view = BatchView::new(&batch);
+        let read = |name| {
+            (0..batch.num_rows())
+                .map(|row| view.finite_f32(name, row))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read("decimal"), vec![Some(140.125), Some(-0.005), None]);
+        assert_eq!(read("small"), vec![Some(-7.0), Some(0.0), None]);
+        assert_eq!(read("tiny"), vec![Some(200.0), None, Some(1.0)]);
     }
 
     #[test]

@@ -40,6 +40,6 @@ hex = "0.4"
 bincode = "1"
 futures = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "io-util"] }
-arrow = "58"
-parquet = { version = "58", features = ["arrow"] }
-duckdb = { version = "1.10503.1", features = ["bundled"] }
+arrow = "60"
+parquet = { version = "60", features = ["arrow"] }
+duckdb = { version = "1.20001.0", features = ["bundled"] }

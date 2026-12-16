@@ -2,7 +2,7 @@
 dataset_name = "siriraj_omop"
 dataset_version = "2026-05"
 omop_version = "5.4"
-meds_version = "0.3.3"
+meds_version = "0.4.1"
 
 [source]
 duckdb_path = "data/omop.duckdb"

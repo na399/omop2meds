@@ -297,7 +297,7 @@ fn build_cfg_from_cli(args: &ConvertDuckdbArgs) -> anyhow::Result<ConvertConfig>
             dataset_name,
             dataset_version,
             omop_version: args.omop_version.clone(),
-            meds_version: "0.3.3".to_string(),
+            meds_version: "0.4.1".to_string(),
         },
         source: SourceConfig {
             duckdb_path: duckdb,

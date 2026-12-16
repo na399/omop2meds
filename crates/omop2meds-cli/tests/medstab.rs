@@ -4,7 +4,8 @@
 //! MEDS-Tab relies on. `meds_tab_end_to_end` additionally runs `meds-tab-describe`,
 //! `meds-tab-tabularize` and `meds-tab-model model_launcher=medsboost` on the converted cohort; it is
 //! skipped unless `meds-tab-describe` is on `PATH` (`pip install -r scripts/medstab-requirements.txt`);
-//! set `OMOP2MEDS_REQUIRE_MEDS_TAB=1` to fail instead of skipping.
+//! set `OMOP2MEDS_REQUIRE_MEDS_TAB=1` to fail instead of skipping. Both validate every output file
+//! against the `meds` 0.4 schemas with `scripts/check_meds_schema.py` when `meds` is importable.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,6 +32,27 @@ INSERT INTO cdm.measurement
          CASE WHEN i = 7 AND v = 0 THEN 1e39 ELSE 90.0 + 15 * (i % 7) + v END,
          NULL, NULL, 8713, 100000 + 10 * i + v
   FROM range(200) t(i), range(4) w(v);
+-- DECIMAL value_as_number, as OMOP DDLs declare it (NUMERIC).
+INSERT INTO vocab.concept VALUES
+  (3025315, 'Body weight', 'Measurement', 'LOINC', 'Clinical Observation', 'S', '29463-7', NULL);
+INSERT INTO vocab.concept_relationship VALUES (3025315, 3025315, 'Maps to', NULL);
+CREATE TABLE cdm.observation (
+  person_id BIGINT,
+  observation_id BIGINT,
+  observation_concept_id BIGINT,
+  observation_source_concept_id BIGINT,
+  observation_datetime TIMESTAMP,
+  value_as_number DECIMAL(18, 3),
+  value_as_string VARCHAR,
+  value_as_concept_id BIGINT,
+  unit_concept_id BIGINT,
+  visit_occurrence_id BIGINT
+);
+INSERT INTO cdm.observation
+  SELECT 2000 + i, 400000 + i, 3025315, NULL,
+         TIMESTAMP '2021-01-01 11:00:00' + to_days(CAST(i AS INTEGER)),
+         CAST(70 + i / 1000 AS DECIMAL(18, 3)), NULL, NULL, NULL, 100000 + 10 * i
+  FROM range(200) t(i);
 ";
 
 /// Codes that may be static (null `time`): demographics only, so no post-index fact can reach
@@ -185,6 +207,18 @@ fn assert_meds_tab_contract(meds: &Path) {
         ) > 0,
         "demographics should be emitted as static rows"
     );
+    // DECIMAL source values keep their numeric_value.
+    assert_eq!(
+        count(
+            &conn,
+            &format!(
+                "SELECT count(*) FROM {data} WHERE code = 'LOINC//3025315' \
+                 AND abs(numeric_value - (70 + (subject_id - 2000) / 1000)) < 1e-4"
+            )
+        ),
+        200,
+        "DECIMAL value_as_number must become numeric_value"
+    );
     // Every subject's data directory matches metadata/subject_splits.parquet.
     assert_eq!(
         count(
@@ -202,11 +236,47 @@ fn assert_meds_tab_contract(meds: &Path) {
     );
 }
 
+/// Validates every output file (and `labels`, if given) against the schemas of the installed `meds`
+/// package with `scripts/check_meds_schema.py`. Skipped when `meds` cannot be imported, unless
+/// `OMOP2MEDS_REQUIRE_MEDS_TAB` is set. `PYTHON` selects the interpreter (default `python3`).
+fn assert_meds_schemas(meds: &Path, labels: Option<&Path>) {
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let has_meds = Command::new(&python)
+        .args(["-c", "import meds"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !has_meds {
+        assert!(
+            std::env::var_os("OMOP2MEDS_REQUIRE_MEDS_TAB").is_none(),
+            "OMOP2MEDS_REQUIRE_MEDS_TAB is set but {python} cannot import meds"
+        );
+        eprintln!("skipping meds schema validation: {python} cannot import meds");
+        return;
+    }
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check_meds_schema.py");
+    let mut cmd = Command::new(&python);
+    cmd.arg(script).arg(meds);
+    if let Some(labels) = labels {
+        cmd.arg(labels);
+    }
+    let output = cmd.output().expect("run check_meds_schema.py");
+    assert!(
+        output.status.success(),
+        "meds schema validation failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    eprint!("{}", String::from_utf8_lossy(&output.stdout));
+}
+
 #[test]
 fn output_meets_meds_tab_input_contract() {
     let dir = tempfile::tempdir().expect("tempdir");
     let meds = convert_synthetic_cohort(dir.path());
     assert_meds_tab_contract(&meds);
+    assert_meds_schemas(&meds, None);
 }
 
 /// Toy labels mirroring the data sharding, as `input_label_dir` requires:
@@ -266,6 +336,7 @@ fn meds_tab_end_to_end() {
     let meds = convert_synthetic_cohort(dir.path());
     let labels = dir.path().join("labels");
     write_toy_labels(&meds, &labels);
+    assert_meds_schemas(&meds, Some(&labels));
     let tab = dir.path().join("tab");
     let models = dir.path().join("models");
 
