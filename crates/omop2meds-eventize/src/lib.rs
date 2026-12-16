@@ -40,7 +40,7 @@ impl BatchProgress {
     pub fn record_batch(&mut self, rows: usize) {
         self.batches += 1;
         self.rows += rows as u64;
-        if self.batches == 1 || self.batches % self.every_batches == 0 {
+        if self.batches == 1 || self.batches.is_multiple_of(self.every_batches) {
             self.log(false);
         }
     }
@@ -537,6 +537,7 @@ fn process_device_exposure(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_start_end_domain(
     source: &dyn OmopBatchSource,
     ctx: &mut EventizeContext<'_>,
@@ -662,6 +663,7 @@ fn process_specimen(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_instant_domain(
     source: &dyn OmopBatchSource,
     ctx: &mut EventizeContext<'_>,
@@ -716,7 +718,7 @@ fn process_instant_domain(
             ev.source_id = view.i64(id_col, row);
             ev.visit_occurrence_id = view.i64("visit_occurrence_id", row);
             if let Some(c) = numeric_col {
-                ev.numeric_value = view.f32(c, row);
+                ev.numeric_value = view.finite_f32(c, row);
             }
             sink.push(ev)?;
             emitted += 1;
@@ -773,6 +775,7 @@ fn process_observation(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_value_domain(
     source: &dyn OmopBatchSource,
     ctx: &mut EventizeContext<'_>,
@@ -828,7 +831,7 @@ fn process_value_domain(
                 MedsEvent::new(sid, Some(t), res.code.clone(), rank).with_table(table.name());
             ev.source_id = view.i64(id_col, row);
             ev.visit_occurrence_id = view.i64("visit_occurrence_id", row);
-            ev.numeric_value = view.f32(numeric_col, row);
+            ev.numeric_value = view.finite_f32(numeric_col, row);
             ev.text_value = view.string(text_col, row);
             ev.unit_concept_id = view.i64("unit_concept_id", row);
             ev.value_as_concept_id = view.i64("value_as_concept_id", row);

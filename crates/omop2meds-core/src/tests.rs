@@ -64,6 +64,32 @@ mod tests {
     }
 
     #[test]
+    fn finite_f32_drops_values_meds_tab_rejects() {
+        use std::sync::Arc;
+
+        use arrow::array::Float64Array;
+        use arrow::datatypes::{DataType, Field, Schema};
+        use arrow::record_batch::RecordBatch;
+
+        use crate::arrow_ext::BatchView;
+
+        let values = Float64Array::from(vec![
+            Some(140.0),
+            Some(1e39),
+            Some(f64::INFINITY),
+            Some(f64::NAN),
+            None,
+        ]);
+        let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Float64, true)]));
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(values)]).unwrap();
+        let view = BatchView::new(&batch);
+        let got: Vec<_> = (0..batch.num_rows())
+            .map(|row| view.finite_f32("v", row))
+            .collect();
+        assert_eq!(got, vec![Some(140.0), None, None, None, None]);
+    }
+
+    #[test]
     fn accepts_supported_compression() {
         assert!(parse_compression("zstd").is_ok());
         assert!(parse_compression("snappy").is_ok());

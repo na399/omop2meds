@@ -94,7 +94,7 @@ impl ConceptResolver {
             version: CONCEPT_INDEX_VERSION,
             vocab_schema: vocab_schema.to_string(),
             concept_rows,
-            relationship_rows: relationship_rows,
+            relationship_rows,
             resolver: self.clone(),
         };
         fs::write(path, bincode::serialize(&envelope)?)?;

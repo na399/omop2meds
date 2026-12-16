@@ -28,3 +28,24 @@ jobs:
 
       - name: cargo clippy
         run: cargo clippy --workspace -- -D warnings
+
+  meds-tab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.80
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: install meds-tab
+        run: pip install -r scripts/medstab-requirements.txt
+
+      - name: MEDS-Tab end-to-end
+        env:
+          OMOP2MEDS_REQUIRE_MEDS_TAB: "1"
+        run: cargo test -p omop2meds --test medstab -- --nocapture

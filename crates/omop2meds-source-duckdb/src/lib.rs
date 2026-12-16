@@ -346,6 +346,6 @@ impl OmopBatchSource for DuckDbSource {
         f: &mut dyn FnMut(RecordBatch) -> anyhow::Result<()>,
     ) -> anyhow::Result<u64> {
         let sql = self.projection_sql_with_filter(table, columns, filter)?;
-        self.for_each_batch(&sql, |batch| f(batch))
+        self.for_each_batch(&sql, f)
     }
 }

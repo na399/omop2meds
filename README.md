@@ -75,6 +75,32 @@ MEDS_cohort/
 
 MEDS version defaults to **0.3.3**. Compression defaults to **zstd**.
 
+## Using with MEDS-Tab
+
+The output is a MEDS 0.4 dataset that [MEDS-Tab](https://github.com/mmcdermott/MEDS_Tabular_AutoML)
+0.7.5 reads directly; no resharding is needed. Demographics (`GENDER//…`, `RACE//…`, `ETHNICITY//…`)
+are the only static rows (null `time`), so MEDS-Tab's `static/present` features cannot carry facts
+recorded after the prediction time. Non-finite numeric values (NaN, infinities, or values beyond the
+float32 range of `numeric_value`) are written as missing, since MEDS-Tab rejects infinite values.
+
+```bash
+pip install -r scripts/medstab-requirements.txt  # meds-tab==0.7.5, Python 3.11-3.13
+
+meds-tab-describe input_dir=output/MEDS_cohort/data output_dir=output/tab/my_task
+meds-tab-tabularize input_dir=output/MEDS_cohort/data output_dir=output/tab/my_task \
+  input_label_dir=output/labels/my_task
+meds-tab-model model_launcher=medsboost input_dir=output/MEDS_cohort/data \
+  output_dir=output/tab/my_task input_label_dir=output/labels/my_task \
+  output_model_dir=output/models/my_task task_name=my_task
+```
+
+`meds-tab-describe` fits code frequencies on the `train` subjects of
+`metadata/subject_splits.parquet`. Labels must mirror the data shards: the labels of the subjects in
+`data/<split>/part-NNNNN.parquet` go in `<input_label_dir>/<split>/part-NNNNN.parquet`, with columns
+`subject_id` (int64), `prediction_time` (timestamp[us]) and `boolean_value` (bool), as in the MEDS
+label schema. `crates/omop2meds-cli/tests/medstab.rs` runs this pipeline on a synthetic cohort when
+`meds-tab-describe` is on `PATH`.
+
 ## Examples
 
 | Config | Use case |

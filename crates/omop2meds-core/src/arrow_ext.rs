@@ -106,6 +106,13 @@ impl<'a> BatchView<'a> {
         }
     }
 
+    /// Like [`Self::f32`], but `None` unless the value is finite as `f32`: NaN, infinities and
+    /// float64 values beyond the `f32` range become missing. MEDS `numeric_value` is float32, and
+    /// MEDS-Tab rejects shards holding infinite values.
+    pub fn finite_f32(&self, name: &str, row: usize) -> Option<f32> {
+        self.f32(name, row).filter(|v| v.is_finite())
+    }
+
     pub fn string(&self, name: &str, row: usize) -> Option<String> {
         let arr = self.column(name)?;
         if arr.is_null(row) {
