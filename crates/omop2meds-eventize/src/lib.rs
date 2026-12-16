@@ -117,6 +117,15 @@ impl<'a> EventizeContext<'a> {
     }
 
     pub fn resolve(&mut self, mapped: Option<i64>, source: Option<i64>) -> Option<ResolvedConcept> {
+        self.resolve_for_table(None, mapped, source)
+    }
+
+    fn resolve_for_table(
+        &mut self,
+        table: Option<OmopTable>,
+        mapped: Option<i64>,
+        source: Option<i64>,
+    ) -> Option<ResolvedConcept> {
         if let Some(res) = self.resolver.resolve(
             self.cfg.conversion.concept_mode,
             mapped,
@@ -126,12 +135,23 @@ impl<'a> EventizeContext<'a> {
             return Some(res);
         }
         if self.cfg.conversion.allow_missing_concepts {
-            let concept_id = mapped.or(source).unwrap_or(0);
+            // OMOP concept ID zero denotes no mapping, so it cannot identify an event type.
+            let concept_id = mapped
+                .filter(|id| *id > 0)
+                .or(source.filter(|id| *id > 0))
+                .unwrap_or(0);
+            let (code, concept_name) = match (concept_id, table) {
+                (0, Some(table)) => (
+                    format!("OMOP//UNKNOWN//{}", table.name()),
+                    format!("Unknown concept in {}", table.name()),
+                ),
+                _ => (format!("OMOP//{concept_id}"), "Unknown concept".into()),
+            };
             let info = ConceptInfo {
                 concept_id,
                 vocabulary_id: "OMOP".into(),
                 concept_code: concept_id.to_string(),
-                concept_name: "Unknown concept".into(),
+                concept_name,
                 domain_id: String::new(),
                 concept_class_id: String::new(),
                 standard_concept: None,
@@ -140,7 +160,7 @@ impl<'a> EventizeContext<'a> {
             self.report.concepts.synthetic += 1;
             return Some(ResolvedConcept {
                 concept_id,
-                code: format!("OMOP//{concept_id}"),
+                code,
                 info,
                 used_source_fallback: false,
                 used_source_mode: false,
@@ -274,7 +294,7 @@ fn process_person(
                 ("ETHNICITY", "ethnicity_concept_id"),
             ] {
                 if let Some(cid) = view.i64(col, row) {
-                    if let Some(res) = ctx.resolve(Some(cid), None) {
+                    if let Some(res) = ctx.resolve_for_table(Some(table), Some(cid), None) {
                         ctx.code_metadata.observe_resolved(&res, ctx.resolver);
                         let code = format!("{}//{}", name, res.concept_id);
                         let ev =
@@ -422,7 +442,8 @@ fn process_visit_occurrence(
                 continue;
             };
             let vocc = view.i64("visit_occurrence_id", row);
-            let res = ctx.resolve(
+            let res = ctx.resolve_for_table(
+                Some(table),
                 view.i64("visit_concept_id", row),
                 view.i64("visit_source_concept_id", row),
             );
@@ -572,8 +593,11 @@ fn process_start_end_domain(
             let Some(sid) = view.i64("person_id", row) else {
                 continue;
             };
-            let Some(res) = ctx.resolve(view.i64(mapped_col, row), view.i64(source_col, row))
-            else {
+            let Some(res) = ctx.resolve_for_table(
+                Some(table),
+                view.i64(mapped_col, row),
+                view.i64(source_col, row),
+            ) else {
                 skipped_concept += 1;
                 continue;
             };
@@ -705,8 +729,11 @@ fn process_instant_domain(
                 skipped_time += 1;
                 continue;
             };
-            let Some(res) = ctx.resolve(view.i64(mapped_col, row), view.i64(source_col, row))
-            else {
+            let Some(res) = ctx.resolve_for_table(
+                Some(table),
+                view.i64(mapped_col, row),
+                view.i64(source_col, row),
+            ) else {
                 skipped_concept += 1;
                 continue;
             };
@@ -818,8 +845,11 @@ fn process_value_domain(
                 skipped_time += 1;
                 continue;
             };
-            let Some(res) = ctx.resolve(view.i64(mapped_col, row), view.i64(source_col, row))
-            else {
+            let Some(res) = ctx.resolve_for_table(
+                Some(table),
+                view.i64(mapped_col, row),
+                view.i64(source_col, row),
+            ) else {
                 skipped_concept += 1;
                 continue;
             };

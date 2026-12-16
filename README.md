@@ -62,6 +62,14 @@ omop2meds convert-duckdb \
 The prefixed-table direct-streaming path intentionally rejects `--cache-dir`
 until cache manifests include the same prefix identity.
 
+In the default concept mode, an event with a standard concept ID of zero can
+still resolve through its source concept ID. To retain events with unresolved
+concepts, set `allow_missing_concepts = true` under `[conversion]` in a TOML
+config. When neither field has a positive ID, the converter uses an
+`OMOP//UNKNOWN//<event_table>` code. For example, unmapped measurements and
+specimens have distinct codes. These codes indicate that a record exists with
+an unknown concept. Source-value text does not enter the fallback code.
+
 For a two-step workflow (build cache, then convert), see [docs/CACHE.md](docs/CACHE.md).
 
 ## Output layout

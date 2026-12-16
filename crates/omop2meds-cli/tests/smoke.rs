@@ -1,7 +1,75 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 
 use duckdb::Connection;
+
+#[test]
+fn preserves_unmapped_event_domains_when_enabled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = dir.path().join("source.duckdb");
+    let output = dir.path().join("meds");
+    let config = dir.path().join("convert.toml");
+    let conn = Connection::open(&source).expect("open fixture");
+    conn.execute_batch(
+        &std::fs::read_to_string(repo.join("scripts/minimal_omop_duckdb.sql")).unwrap(),
+    )
+    .unwrap();
+    conn.execute_batch(
+        "UPDATE cdm.measurement SET measurement_concept_id = 0;
+         INSERT INTO cdm.measurement (person_id, measurement_id,
+             measurement_concept_id, measurement_source_concept_id, measurement_datetime)
+             VALUES (1001, 31, 0, 3004249, TIMESTAMP '2023-01-01 11:00:00');
+         CREATE TABLE cdm.specimen (person_id BIGINT, specimen_id BIGINT,
+             specimen_concept_id BIGINT, specimen_date DATE);
+         INSERT INTO cdm.specimen VALUES (1001, 40, 0, DATE '2023-01-01'),
+             (1001, 41, NULL, DATE '2023-01-02');",
+    )
+    .unwrap();
+    drop(conn);
+    std::fs::write(
+        &config,
+        "[project]\ndataset_name = 'fixture'\ndataset_version = '1'\n\
+         [source]\nduckdb_path = 'override'\nevent_schema = 'cdm'\nvocab_schema = 'vocab'\n\
+         [conversion]\nallow_missing_concepts = true\nnum_buckets = 4\nthreads = 2\n\
+         [output]\npath = 'override'\n",
+    )
+    .unwrap();
+    assert!(Command::new(env!("CARGO_BIN_EXE_omop2meds"))
+        .arg("convert-duckdb")
+        .arg("--config")
+        .arg(config)
+        .arg("--duckdb")
+        .arg(source)
+        .arg("--out")
+        .arg(&output)
+        .status()
+        .unwrap()
+        .success());
+
+    let mut codes = BTreeMap::new();
+    for split in std::fs::read_dir(output.join("data")).unwrap() {
+        for shard in std::fs::read_dir(split.unwrap().path()).unwrap() {
+            for event in omop2meds_meds::read_events_parquet(shard.unwrap().path()).unwrap() {
+                if event.code == "OMOP//0"
+                    || event.code.starts_with("OMOP//UNKNOWN//")
+                    || event.code == "LOINC//3004249"
+                {
+                    *codes.entry(event.code).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        codes,
+        BTreeMap::from([
+            ("LOINC//3004249".to_string(), 1),
+            ("OMOP//UNKNOWN//measurement".to_string(), 1),
+            ("OMOP//UNKNOWN//specimen".to_string(), 2),
+        ])
+    );
+}
 
 #[test]
 fn smoke_convert_minimal_fixture() {
