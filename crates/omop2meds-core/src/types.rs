@@ -3,18 +3,13 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConceptMode {
     Mapped,
     Source,
+    #[default]
     MappedWithSourceFallback,
-}
-
-impl Default for ConceptMode {
-    fn default() -> Self {
-        Self::MappedWithSourceFallback
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -39,32 +34,22 @@ impl SplitName {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum SplitStrategy {
+    #[default]
     Random,
     TemporalLastVisit,
 }
 
-impl Default for SplitStrategy {
-    fn default() -> Self {
-        Self::Random
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum MissingLastVisitPolicy {
+    #[default]
     Train,
     Exclude,
     Error,
     UseLastEventTime,
-}
-
-impl Default for MissingLastVisitPolicy {
-    fn default() -> Self {
-        Self::Train
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

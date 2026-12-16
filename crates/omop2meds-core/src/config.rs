@@ -22,7 +22,7 @@ fn default_omop_version() -> String {
     "5.4".to_string()
 }
 fn default_meds_version() -> String {
-    "0.3.3".to_string()
+    "0.4.1".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

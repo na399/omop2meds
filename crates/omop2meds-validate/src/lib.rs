@@ -140,9 +140,9 @@ fn read_subject_splits(path: PathBuf) -> anyhow::Result<HashMap<i64, String>> {
     }
     let file = File::open(path)?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
-    let mut reader = builder.build()?;
+    let reader = builder.build()?;
     let mut out = HashMap::new();
-    while let Some(batch) = reader.next() {
+    for batch in reader {
         let batch = batch?;
         let subject_arr = batch
             .column_by_name("subject_id")
@@ -169,9 +169,9 @@ fn read_codes(path: PathBuf) -> anyhow::Result<BTreeSet<String>> {
     }
     let file = File::open(path)?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
-    let mut reader = builder.build()?;
+    let reader = builder.build()?;
     let mut out = BTreeSet::new();
-    while let Some(batch) = reader.next() {
+    for batch in reader {
         let batch = batch?;
         let idx = batch.schema().index_of("code")?;
         let arr = batch
@@ -238,13 +238,13 @@ fn validate_data_file(
         return Ok(());
     }
 
-    let mut reader = builder.build()?;
+    let reader = builder.build()?;
     let mut last_subject: Option<i64> = None;
     let mut closed_subjects: BTreeSet<i64> = BTreeSet::new();
     let mut last_time: Option<i64> = None;
     let mut seen_timed_for_subject = false;
 
-    while let Some(batch) = reader.next() {
+    for batch in reader {
         let batch = batch?;
         summary.data_rows += batch.num_rows() as u64;
         let subject_idx = batch.schema().index_of("subject_id")?;

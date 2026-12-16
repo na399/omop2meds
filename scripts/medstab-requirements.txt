@@ -1,0 +1,4 @@
+# Versions the MEDS-Tab compatibility test (crates/omop2meds-cli/tests/medstab.rs) runs against.
+# MEDS-Tab 0.7.5 supports Python 3.11-3.13.
+meds-tab==0.7.5
+meds==0.4.1

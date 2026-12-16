@@ -29,5 +29,7 @@ omop2meds-validate = { path = "../omop2meds-validate" }
 arrow.workspace = true
 
 [dev-dependencies]
-duckdb = { workspace = true }
+# Tests read and write Parquet through DuckDB; since duckdb 1.20001 the bundled build only links the
+# parquet extension when asked (otherwise DuckDB tries to download it).
+duckdb = { workspace = true, features = ["parquet"] }
 tempfile.workspace = true

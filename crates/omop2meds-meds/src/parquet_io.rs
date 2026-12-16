@@ -93,9 +93,9 @@ pub fn write_events_parquet(
 pub fn read_events_parquet(path: impl AsRef<Path>) -> anyhow::Result<Vec<MedsEvent>> {
     let file = File::open(path.as_ref())?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
-    let mut reader = builder.build()?;
+    let reader = builder.build()?;
     let mut events = Vec::new();
-    while let Some(batch) = reader.next() {
+    for batch in reader {
         events.extend(record_batch_to_events(&batch?)?);
     }
     Ok(events)

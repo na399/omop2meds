@@ -2,7 +2,7 @@
 dataset_name = "minimal_omop"
 dataset_version = "demo"
 omop_version = "5.4"
-meds_version = "0.3.3"
+meds_version = "0.4.1"
 
 [source]
 duckdb_path = "temp/minimal_omop.duckdb"

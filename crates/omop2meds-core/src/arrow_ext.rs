@@ -1,7 +1,11 @@
 use std::sync::Arc;
 
 use arrow::array::*;
-use arrow::datatypes::{DataType, TimeUnit};
+use arrow::datatypes::{
+    DataType, Decimal128Type, Decimal256Type, Decimal32Type, Decimal64Type, Float16Type,
+    Float32Type, Float64Type, Int16Type, Int32Type, Int64Type, Int8Type, TimeUnit, UInt16Type,
+    UInt32Type, UInt64Type, UInt8Type,
+};
 use arrow::record_batch::RecordBatch;
 use chrono::{NaiveDate, NaiveDateTime};
 
@@ -80,30 +84,56 @@ impl<'a> BatchView<'a> {
         }
     }
 
-    pub fn f32(&self, name: &str, row: usize) -> Option<f32> {
+    /// A numeric cell as `f64`: floats, integers and decimals (DuckDB returns `DECIMAL`/`NUMERIC`,
+    /// the usual OMOP type of `value_as_number`, and `HUGEINT` as Arrow decimals).
+    pub fn f64(&self, name: &str, row: usize) -> Option<f64> {
         let arr = self.column(name)?;
         if arr.is_null(row) {
             return None;
         }
-        match arr.data_type() {
-            DataType::Float32 => arr
-                .as_any()
-                .downcast_ref::<Float32Array>()
-                .map(|a| a.value(row)),
-            DataType::Float64 => arr
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .map(|a| a.value(row) as f32),
-            DataType::Int64 => arr
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .map(|a| a.value(row) as f32),
-            DataType::Int32 => arr
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .map(|a| a.value(row) as f32),
-            _ => None,
-        }
+        let value = match arr.data_type() {
+            DataType::Float16 => arr.as_primitive::<Float16Type>().value(row).to_f64(),
+            DataType::Float32 => arr.as_primitive::<Float32Type>().value(row) as f64,
+            DataType::Float64 => arr.as_primitive::<Float64Type>().value(row),
+            DataType::Int8 => arr.as_primitive::<Int8Type>().value(row) as f64,
+            DataType::Int16 => arr.as_primitive::<Int16Type>().value(row) as f64,
+            DataType::Int32 => arr.as_primitive::<Int32Type>().value(row) as f64,
+            DataType::Int64 => arr.as_primitive::<Int64Type>().value(row) as f64,
+            DataType::UInt8 => arr.as_primitive::<UInt8Type>().value(row) as f64,
+            DataType::UInt16 => arr.as_primitive::<UInt16Type>().value(row) as f64,
+            DataType::UInt32 => arr.as_primitive::<UInt32Type>().value(row) as f64,
+            DataType::UInt64 => arr.as_primitive::<UInt64Type>().value(row) as f64,
+            DataType::Decimal32(_, scale) => unscale(
+                arr.as_primitive::<Decimal32Type>().value(row) as f64,
+                *scale,
+            ),
+            DataType::Decimal64(_, scale) => unscale(
+                arr.as_primitive::<Decimal64Type>().value(row) as f64,
+                *scale,
+            ),
+            DataType::Decimal128(_, scale) => unscale(
+                arr.as_primitive::<Decimal128Type>().value(row) as f64,
+                *scale,
+            ),
+            DataType::Decimal256(_, _) => arr
+                .as_primitive::<Decimal256Type>()
+                .value_as_string(row)
+                .parse()
+                .ok()?,
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    pub fn f32(&self, name: &str, row: usize) -> Option<f32> {
+        self.f64(name, row).map(|v| v as f32)
+    }
+
+    /// Like [`Self::f32`], but `None` unless the value is finite as `f32`: NaN, infinities and
+    /// float64 values beyond the `f32` range become missing. MEDS `numeric_value` is float32, and
+    /// MEDS-Tab rejects shards holding infinite values.
+    pub fn finite_f32(&self, name: &str, row: usize) -> Option<f32> {
+        self.f32(name, row).filter(|v| v.is_finite())
     }
 
     pub fn string(&self, name: &str, row: usize) -> Option<String> {
@@ -206,4 +236,9 @@ pub fn date_to_us(date: NaiveDate) -> i64 {
         .unwrap()
         .and_utc()
         .timestamp_micros()
+}
+
+/// The value of an unscaled decimal integer with `scale` fractional digits.
+fn unscale(unscaled: f64, scale: i8) -> f64 {
+    unscaled / 10f64.powi(i32::from(scale))
 }

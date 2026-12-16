@@ -294,10 +294,37 @@ fn quote_string_literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+impl OmopBatchSource for DuckDbSource {
+    fn table_exists(&self, table: OmopTable) -> anyhow::Result<bool> {
+        DuckDbSource::table_exists(self, table)
+    }
+    fn require_table(&self, table: OmopTable) -> anyhow::Result<()> {
+        DuckDbSource::require_table(self, table)
+    }
+    fn row_count(&self, table: OmopTable) -> anyhow::Result<u64> {
+        DuckDbSource::row_count(self, table)
+    }
+    fn inspect_v1(&self) -> anyhow::Result<Vec<String>> {
+        DuckDbSource::inspect_v01(self)
+    }
+
+    fn for_each_table_batch(
+        &self,
+        table: OmopTable,
+        columns: &[ColumnSpec],
+        filter: Option<&str>,
+        f: &mut dyn FnMut(RecordBatch) -> anyhow::Result<()>,
+    ) -> anyhow::Result<u64> {
+        let sql = self.projection_sql_with_filter(table, columns, filter)?;
+        self.for_each_batch(&sql, f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{quote_ident, quote_string_literal, DuckDbSource};
+    use super::{quote_ident, quote_string_literal, DuckDbOpenOptions, DuckDbSource};
     use duckdb::Connection;
+    use omop2meds_core::OmopTable;
 
     #[test]
     fn quotes_attach_sql_parts() {
@@ -322,30 +349,46 @@ mod tests {
             .execute_batch("CREATE TABLE forbidden(value BIGINT)")
             .is_err());
     }
-}
 
-impl OmopBatchSource for DuckDbSource {
-    fn table_exists(&self, table: OmopTable) -> anyhow::Result<bool> {
-        DuckDbSource::table_exists(self, table)
-    }
-    fn require_table(&self, table: OmopTable) -> anyhow::Result<()> {
-        DuckDbSource::require_table(self, table)
-    }
-    fn row_count(&self, table: OmopTable) -> anyhow::Result<u64> {
-        DuckDbSource::row_count(self, table)
-    }
-    fn inspect_v1(&self) -> anyhow::Result<Vec<String>> {
-        DuckDbSource::inspect_v01(self)
-    }
+    #[test]
+    fn attaches_encrypted_source_with_table_prefix() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("encrypted.duckdb");
+        // Writing encrypted files needs httpfs (OpenSSL); the bundled mbedtls only reads them,
+        // which is all omop2meds does (READ_ONLY attach). The override is fine for a test fixture.
+        let connection = Connection::open_in_memory().expect("in-memory duckdb");
+        connection
+            .execute_batch(&format!(
+                "SET force_mbedtls_unsafe = 'true';
+                 ATTACH {} AS enc (ENCRYPTION_KEY 'test-key');
+                 CREATE SCHEMA enc.cdm;
+                 CREATE TABLE enc.cdm.cdm_person AS SELECT * FROM range(3) t(person_id);
+                 DETACH enc;",
+                quote_string_literal(&path.to_string_lossy())
+            ))
+            .expect("create encrypted fixture");
+        drop(connection);
 
-    fn for_each_table_batch(
-        &self,
-        table: OmopTable,
-        columns: &[ColumnSpec],
-        filter: Option<&str>,
-        f: &mut dyn FnMut(RecordBatch) -> anyhow::Result<()>,
-    ) -> anyhow::Result<u64> {
-        let sql = self.projection_sql_with_filter(table, columns, filter)?;
-        self.for_each_batch(&sql, |batch| f(batch))
+        let options = DuckDbOpenOptions {
+            encryption_key: Some("test-key".to_string()),
+            table_prefix: "cdm_".to_string(),
+            ..Default::default()
+        };
+        let source =
+            DuckDbSource::open_with_options(&path, "cdm", "cdm", options).expect("attach source");
+        assert!(source
+            .table_exists(OmopTable::Person)
+            .expect("table_exists"));
+        assert_eq!(source.row_count(OmopTable::Person).expect("row_count"), 3);
+        assert!(source
+            .conn
+            .execute_batch("CREATE TABLE encrypted.cdm.forbidden(value BIGINT)")
+            .is_err());
+
+        let wrong_key = DuckDbOpenOptions {
+            encryption_key: Some("wrong-key".to_string()),
+            ..Default::default()
+        };
+        assert!(DuckDbSource::open_with_options(&path, "cdm", "cdm", wrong_key).is_err());
     }
 }
